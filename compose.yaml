@@ -1,0 +1,18 @@
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-knitting}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-knitting_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-knitting}
+    ports:
+      - '127.0.0.1:5432:5432'
+    volumes:
+      - knitting-db:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+volumes:
+  knitting-db:

@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Создание схем вязания</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="header">
+      <h1>Создание схем вязания</h1>
+      <div class="account">
+        <span id="account-status">Гость</span><button id="logout" hidden>Выйти</button>
+      </div>
+    </header>
+    <main>
+      <p id="status" role="status" aria-live="polite">Подключение к серверу…</p>
+      <p id="error" role="alert" hidden></p>
+      <div class="layout">
+        <section class="panel controls">
+          <h2>Исходное изображение</h2>
+          <form id="upload-form" novalidate>
+            <p class="hint">Изображение JPEG или PNG, менее 20 МБ</p>
+            <div class="file-picker">
+              <label class="file-trigger" for="file">Выбрать файл</label>
+              <span id="file-label">Файл не выбран</span>
+              <input
+                id="file"
+                type="file"
+                accept=".jpeg,.jpg,.png"
+                class="visually-hidden"
+                required
+              />
+            </div>
+            <button id="upload-button" type="submit" disabled>Загрузить изображение</button>
+          </form>
+          <p id="source-info"></p>
+          <img id="source-preview" alt="Исходное изображение" hidden />
+          <h2>Параметры схемы</h2>
+          <form id="pattern-form" novalidate>
+            <div class="fields">
+              <label
+                >Ширина, клеток<input
+                  id="width"
+                  type="number"
+                  min="10"
+                  max="2500"
+                  step="1"
+                  value="100"
+                  required
+                  disabled
+              /></label>
+              <label
+                >Высота, клеток<input
+                  id="height"
+                  type="number"
+                  min="10"
+                  max="2500"
+                  step="1"
+                  value="100"
+                  required
+                  disabled
+              /></label>
+            </div>
+            <label for="technique">Техника вязания</label>
+            <select id="technique" disabled>
+              <option value="intarsia">Интарсия</option>
+              <option value="filet">Филейное вязание</option>
+            </select>
+            <button id="generate" type="submit" disabled>Построить схему</button>
+          </form>
+        </section>
+        <section class="panel result">
+          <div class="section-heading">
+            <h2>Предварительный просмотр</h2>
+            <button id="download" disabled>Скачать PNG</button>
+          </div>
+          <p id="result-info">Загрузите изображение и задайте параметры.</p>
+          <div id="zoom-controls" hidden>
+            <label for="zoom">Масштаб</label
+            ><input id="zoom" type="range" min="1" max="10" value="3" /><output id="zoom-value"
+              >3×</output
+            >
+          </div>
+          <div class="preview-frame">
+            <img id="pattern-preview" alt="Предварительный просмотр схемы" hidden />
+          </div>
+          <div id="legend-panel" hidden>
+            <h3>Легенда цветов</h3>
+            <div id="legend" class="legend"></div>
+          </div>
+        </section>
+        <section id="auth-panel" class="panel">
+          <h2>Учётная запись</h2>
+          <form id="auth-form" novalidate>
+            <label for="login">Логин</label
+            ><input id="login" autocomplete="username" minlength="10" required />
+            <label for="password">Пароль</label
+            ><input
+              id="password"
+              type="password"
+              autocomplete="current-password"
+              minlength="10"
+              required
+            />
+            <p class="hint">
+              Не менее 10 символов. Пароль должен содержать прописную и строчную латинские буквы,
+              цифру и специальный символ (@ # _ &amp; % $ *).
+            </p>
+            <div class="actions">
+              <button id="login-button" type="submit" value="login" disabled>Войти</button
+              ><button id="register-button" type="submit" value="register" disabled>
+                Зарегистрироваться
+              </button>
+            </div>
+          </form>
+        </section>
+        <section id="history-panel" class="panel" hidden>
+          <div class="section-heading">
+            <h2>История учётной записи</h2>
+            <button id="refresh-history">Просмотреть историю</button>
+          </div>
+          <div id="history-list"></div>
+          <div id="history-detail" hidden>
+            <h3 id="history-title"></h3>
+            <div class="history-images">
+              <div>
+                <p>Исходное изображение</p>
+                <img id="history-original" alt="Сохранённое исходное изображение" />
+              </div>
+              <div>
+                <p>Схема</p>
+                <img id="history-preview" alt="Сохранённая схема" />
+              </div>
+            </div>
+            <button id="history-download">Скачать схему PNG</button>
+          </div>
+        </section>
+      </div>
+    </main>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>

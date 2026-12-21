@@ -1,0 +1,133 @@
+import type { DecodedImage, Parameters } from '../images/validation.js';
+
+export const WHITE = 0xffffff;
+
+export interface Grid {
+  columns: number;
+  rows: number;
+  preparedWidth: number;
+  preparedHeight: number;
+  xBounds: Float64Array;
+  yBounds: Float64Array;
+  imageX: number;
+  imageY: number;
+  sourcePixelSize: number;
+}
+
+function gcd(a: number, b: number): number {
+  while (b !== 0) [a, b] = [b, a % b];
+  return a;
+}
+
+// Virtual integer raster: each source pixel occupies a square of identical size.
+// The bounding rectangle is fitted exactly, with integral, symmetric white margins.
+// This avoids allocating a potentially enormous raster when aspect ratios differ.
+export function buildGrid(source: DecodedImage, params: Parameters): Grid {
+  const columns = params.res_width;
+  const rows = params.res_height;
+  const widthLimited = columns * source.height <= rows * source.width;
+  const sourceSide = widthLimited ? source.width : source.height;
+  const targetSide = widthLimited ? columns : rows;
+  const divisor = gcd(sourceSide, targetSide);
+  const cellSize = (2 * sourceSide) / divisor;
+  const sourcePixelSize = (2 * targetSide) / divisor;
+  const preparedWidth = columns * cellSize;
+  const preparedHeight = rows * cellSize;
+  return {
+    columns,
+    rows,
+    preparedWidth,
+    preparedHeight,
+    sourcePixelSize,
+    imageX: (preparedWidth - source.width * sourcePixelSize) / 2,
+    imageY: (preparedHeight - source.height * sourcePixelSize) / 2,
+    xBounds: Float64Array.from({ length: columns + 1 }, (_, c) =>
+      Math.floor((c * preparedWidth) / columns),
+    ),
+    yBounds: Float64Array.from({ length: rows + 1 }, (_, r) =>
+      Math.floor((r * preparedHeight) / rows),
+    ),
+  };
+}
+
+function rgb(pixels: Buffer, offset: number): number {
+  return (pixels[offset] << 16) | (pixels[offset + 1] << 8) | pixels[offset + 2];
+}
+export function hex(color: number): string {
+  return `#${color.toString(16).toUpperCase().padStart(6, '0')}`;
+}
+function luminance(color: number): number {
+  return 299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255);
+}
+function setPixel(buffer: Buffer, offset: number, color: number): void {
+  buffer[offset] = color >> 16;
+  buffer[offset + 1] = (color >> 8) & 255;
+  buffer[offset + 2] = color & 255;
+}
+
+/** P12: partition every cell into exact source-pixel overlaps and white margins. */
+export function colorGrid(
+  source: DecodedImage,
+  grid: Grid,
+  method: Parameters['method_knitting'],
+): { pixels: Buffer; colors: number[] } {
+  const output = Buffer.allocUnsafe(grid.columns * grid.rows * 3);
+  const palette = new Set<number>();
+  const step = grid.sourcePixelSize;
+  const imageRight = grid.imageX + source.width * step;
+  const imageBottom = grid.imageY + source.height * step;
+  const filet = method === 'filet';
+  for (let row = 0; row < grid.rows; row++) {
+    const top = grid.yBounds[row];
+    const bottom = grid.yBounds[row + 1];
+    const y0 = Math.max(top, grid.imageY);
+    const y1 = Math.min(bottom, imageBottom);
+    for (let column = 0; column < grid.columns; column++) {
+      const left = grid.xBounds[column];
+      const right = grid.xBounds[column + 1];
+      const x0 = Math.max(left, grid.imageX);
+      const x1 = Math.min(right, imageRight);
+      const totalArea = (right - left) * (bottom - top);
+      let color = WHITE;
+      if (x0 < x1 && y0 < y1) {
+        const firstX = Math.floor((x0 - grid.imageX) / step);
+        const lastX = Math.ceil((x1 - grid.imageX) / step);
+        const firstY = Math.floor((y0 - grid.imageY) / step);
+        const lastY = Math.ceil((y1 - grid.imageY) / step);
+        const whiteArea = totalArea - (x1 - x0) * (y1 - y0);
+        if (whiteArea === 0 && lastX - firstX === 1 && lastY - firstY === 1) {
+          const original = rgb(source.pixels, (firstY * source.width + firstX) * 3);
+          color = filet ? (luminance(original) < 128_000 ? 0 : WHITE) : original;
+        } else {
+          const areas = filet ? undefined : new Map<number, number>();
+          if (whiteArea > 0) areas?.set(WHITE, whiteArea);
+          let brightness = whiteArea * 255_000;
+          for (let y = firstY; y < lastY; y++) {
+            const overlapY =
+              Math.min(y1, grid.imageY + (y + 1) * step) - Math.max(y0, grid.imageY + y * step);
+            for (let x = firstX; x < lastX; x++) {
+              const overlapX =
+                Math.min(x1, grid.imageX + (x + 1) * step) - Math.max(x0, grid.imageX + x * step);
+              const area = overlapX * overlapY;
+              const original = rgb(source.pixels, (y * source.width + x) * 3);
+              if (areas) areas.set(original, (areas.get(original) ?? 0) + area);
+              else brightness += area * luminance(original);
+            }
+          }
+          if (areas) {
+            let bestArea = -1;
+            for (const [candidate, area] of areas) {
+              if (area > bestArea || (area === bestArea && candidate < color)) {
+                color = candidate;
+                bestArea = area;
+              }
+            }
+          } else color = brightness < totalArea * 128_000 ? 0 : WHITE;
+        }
+      }
+      palette.add(color);
+      setPixel(output, (row * grid.columns + column) * 3, color);
+    }
+  }
+  return { pixels: output, colors: [...palette].sort((a, b) => a - b) };
+}
