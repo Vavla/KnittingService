@@ -226,10 +226,15 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     const generated = await guest.generate(sourceId, 'filet', 11, 13);
     expect(generated.status).toBe(201);
     expect(generated.json().saved).toBe(true);
+    expect(generated.json().algorithmVersion).toBe('4');
     secondId = generated.json().id;
     const list = (await guest.get('/api/history')).json().items;
     expect(list).toHaveLength(2);
     expect(new Set(list.map((row: any) => row.image_id)).size).toBe(1);
+    expect(list.find((row: any) => row.id === secondId)).toMatchObject({
+      algorithm_version: '4', method_knitting: 'filet', legend_height: 40,
+    });
+    expect(list.find((row: any) => row.id === patternId).algorithm_version).toBe('3');
     expect((await guest.get(`/api/history/${patternId}/download`)).body.equals(downloaded)).toBe(
       true,
     );

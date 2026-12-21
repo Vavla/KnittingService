@@ -9,7 +9,7 @@ import {
 import { buildGrid, colorGrid, hex } from './grid.js';
 import { renderLegend } from './legend.js';
 
-export const ALGORITHM_VERSION = '3';
+export const ALGORITHM_VERSION = { intarsia: '3', filet: '4' } as const;
 export interface PatternResult {
   png: Buffer;
   preview: Buffer;
@@ -72,6 +72,6 @@ export async function generatePattern(
     width,
     height,
     size: png.length,
-    algorithmVersion: ALGORITHM_VERSION,
+    algorithmVersion: ALGORITHM_VERSION[parameters.method_knitting],
   };
 }

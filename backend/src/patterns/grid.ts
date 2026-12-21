@@ -1,4 +1,5 @@
 import type { DecodedImage, Parameters } from '../images/validation.js';
+import { filetTone, renderFilet } from './filet.js';
 import { colorDistance, hasLargePalette, reducePalette } from './palette.js';
 
 export const WHITE = 0xffffff;
@@ -57,9 +58,6 @@ function rgb(pixels: Buffer, offset: number): number {
 export function hex(color: number): string {
   return `#${color.toString(16).toUpperCase().padStart(6, '0')}`;
 }
-function luminance(color: number): number {
-  return 299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255);
-}
 function setPixel(buffer: Buffer, offset: number, color: number): void {
   buffer[offset] = color >> 16;
   buffer[offset + 1] = (color >> 8) & 255;
@@ -73,12 +71,12 @@ export function colorGrid(
   method: Parameters['method_knitting'],
 ): { pixels: Buffer; colors: number[] } {
   const output = Buffer.allocUnsafe(grid.columns * grid.rows * 3);
-  const palette = new Set<number>();
+  const tones = method === 'filet' ? new Float32Array(grid.columns * grid.rows) : null;
+  const brightnessOf = tones ? filetTone(source.pixels) : null;
   const step = grid.sourcePixelSize;
   const imageRight = grid.imageX + source.width * step;
   const imageBottom = grid.imageY + source.height * step;
-  const filet = method === 'filet';
-  const continuousTones = !filet && hasLargePalette(source.pixels);
+  const continuousTones = !tones && hasLargePalette(source.pixels);
   for (let row = 0; row < grid.rows; row++) {
     const top = grid.yBounds[row];
     const bottom = grid.yBounds[row + 1];
@@ -91,6 +89,7 @@ export function colorGrid(
       const x1 = Math.min(right, imageRight);
       const totalArea = (right - left) * (bottom - top);
       let color = WHITE;
+      let tone = 255;
       if (x0 < x1 && y0 < y1) {
         const firstX = Math.floor((x0 - grid.imageX) / step);
         const lastX = Math.ceil((x1 - grid.imageX) / step);
@@ -99,9 +98,10 @@ export function colorGrid(
         const whiteArea = totalArea - (x1 - x0) * (y1 - y0);
         if (whiteArea === 0 && lastX - firstX === 1 && lastY - firstY === 1) {
           const original = rgb(source.pixels, (firstY * source.width + firstX) * 3);
-          color = filet ? (luminance(original) < 128_000 ? 0 : WHITE) : original;
+          if (brightnessOf) tone = brightnessOf(original) / 1000;
+          else color = original;
         } else {
-          const areas = filet ? undefined : new Map<number, number>();
+          const areas = tones ? undefined : new Map<number, number>();
           if (whiteArea > 0) areas?.set(WHITE, whiteArea);
           let brightness = whiteArea * 255_000;
           for (let y = firstY; y < lastY; y++) {
@@ -113,7 +113,7 @@ export function colorGrid(
               const area = overlapX * overlapY;
               const original = rgb(source.pixels, (y * source.width + x) * 3);
               if (areas) areas.set(original, (areas.get(original) ?? 0) + area);
-              else brightness += area * luminance(original);
+              else if (brightnessOf) brightness += area * brightnessOf(original);
             }
           }
           if (areas) {
@@ -154,13 +154,13 @@ export function colorGrid(
                 }
               }
             }
-          } else color = brightness < totalArea * 128_000 ? 0 : WHITE;
+          } else tone = brightness / (totalArea * 1000);
         }
       }
-      if (filet) palette.add(color);
-      setPixel(output, (row * grid.columns + column) * 3, color);
+      const index = row * grid.columns + column;
+      if (tones) tones[index] = tone;
+      else setPixel(output, index * 3, color);
     }
   }
-  if (!filet) return reducePalette(output);
-  return { pixels: output, colors: [...palette].sort((a, b) => a - b) };
+  return tones ? renderFilet(tones, grid, output) : reducePalette(output);
 }

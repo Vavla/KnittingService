@@ -100,6 +100,131 @@ describe('GRID_001–GRID_005, IMGF_010–IMGF_013', () => {
   });
 });
 
+describe('Филейное вязание — контуры, освещение и повторяемость', () => {
+  const gray = (value: number) => value * 0x010101;
+  const white = 0xffffff;
+  function filet(input: DecodedImage, width = input.width, height = input.height) {
+    const grid = buildGrid(input, { res_width: width, res_height: height, method_knitting: 'filet' });
+    return colorGrid(input, grid, 'filet');
+  }
+
+  it.each([[204, 227], [20, 43]])('разделяет уровни %i и %i по всей ширине изображения', (a, b) => {
+    const input = raster(20, 20, (x) => gray(x < 10 ? a : b));
+    const { colors, pixels } = filet(input, 10, 10);
+    expect(colors).toEqual([0, white]);
+    expect(pixels).toEqual(raster(10, 10, (x) => x < 5 ? 0 : white).pixels);
+  });
+
+  it('различает красный и зелёный с почти одинаковой яркостью', () => {
+    const input = raster(30, 20, (x) => x < 15 ? 0xff0000 : 0x008200);
+    const { colors, pixels } = filet(input);
+    expect(colors).toEqual([0, white]);
+    expect(pixel(pixels, 30, 14, 8)).not.toBe(pixel(pixels, 30, 15, 8));
+    expect(pixel(pixels, 30, 0, 8)).toBe(pixel(pixels, 30, 14, 8));
+  });
+
+  it('сохраняет светлые штрихи в тени и тёмные штрихи на светлом фоне', () => {
+    const input = raster(48, 36, (x, y) => {
+      const stroke = y >= 5 && y < 31 && (x === 10 || x === 35);
+      if (x < 24) return gray(stroke ? 64 : 26);
+      return gray(stroke ? 196 : 234);
+    });
+    const { pixels } = filet(input);
+    for (let y = 5; y < 31; y++) {
+      expect(pixel(pixels, 48, 10, y)).toBe(white);
+      expect(pixel(pixels, 48, 11, y)).toBe(0);
+      expect(pixel(pixels, 48, 35, y)).toBe(0);
+      expect(pixel(pixels, 48, 36, y)).toBe(white);
+    }
+  });
+
+  it('не теряет диагональ тоньше клетки при уменьшении в восемь раз', () => {
+    const input = raster(192, 192, (x, y) => x === y || x < 24 ? 0 : white);
+    const { pixels } = filet(input, 24, 24);
+    for (let i = 5; i < 22; i++) {
+      expect(pixel(pixels, 24, i, i)).toBe(0);
+      expect(pixel(pixels, 24, i + 1, i)).toBe(white);
+    }
+  });
+
+  it('сохраняет точный двоичный рисунок, одиночные клетки и просветы', () => {
+    const input = raster(32, 32, (x, y) => {
+      if (y < 12) return (x + y) % 2 === 0 ? white : 0;
+      if (x < 16) return x === 7 && y === 20 ? white : 0;
+      return x === 21 && y === 20 ? 0 : white;
+    });
+    expect(filet(input).pixels).toEqual(input.pixels);
+  });
+
+  it.each([[0, 0], [45, 0], [185, white], [255, white]])(
+    'не превращает равномерный фон %i и слабые колебания в рябь', (base, expected) => {
+      const solid = raster(32, 32, () => gray(base));
+      const noise = raster(32, 32, (x, y) => gray(Math.min(255, base + (x * 3 + y) % 5)));
+      expect(filet(solid).colors).toEqual([expected]);
+      expect(filet(noise).colors).toEqual([expected]);
+    },
+  );
+
+  it('белые поля не подавляют детали тёмного кадра', () => {
+    const input = raster(40, 20, (x) => gray(x < 20 ? 20 : 52));
+    const base = filet(input, 20, 10);
+    const padded = filet(input, 20, 40);
+    expect(base.colors).toEqual([0, white]);
+    expect(padded.pixels.subarray(15 * 20 * 3, 25 * 20 * 3)).toEqual(base.pixels);
+    expect(padded.pixels.subarray(0, 15 * 20 * 3).every((byte) => byte === 255)).toBe(true);
+    expect(padded.pixels.subarray(25 * 20 * 3).every((byte) => byte === 255)).toBe(true);
+  });
+
+  it('учитывает доли исходного изображения и белого поля на границе', () => {
+    const input = raster(40, 20, () => 0);
+    const result = filet(input, 10, 10);
+    expect(pixel(result.pixels, 10, 0, 1)).toBe(white);
+    expect(pixel(result.pixels, 10, 0, 2)).toBe(0); // Половина клетки, Y = 127,5.
+    expect(pixel(result.pixels, 10, 0, 7)).toBe(0);
+    expect(pixel(result.pixels, 10, 0, 8)).toBe(white);
+    expect(filet(raster(2500, 10, () => 0), 10, 10).colors).toEqual([white]);
+  });
+
+  it('выделяет полупрозрачный штрих, полностью прозрачные области остаются белыми', async () => {
+    const rgba = Buffer.alloc(16 * 16 * 4);
+    for (let y = 0; y < 16; y++) rgba[(y * 16 + 8) * 4 + 3] = 36;
+    const bytes = await sharp(rgba, { raw: { width: 16, height: 16, channels: 4 } }).png().toBuffer();
+    const result = await generatePattern(bytes, 'alpha.png', {
+      method_knitting: 'filet', res_width: 16, res_height: 16,
+    });
+    const pixels = await sharp(result.preview).raw().toBuffer();
+    expect(pixels).toEqual(raster(16, 16, (x) => x === 8 ? 0 : white).pixels);
+  });
+
+  it('возвращает одинаковые ЧБ-клетки в предпросмотре и PNG при повторном построении', async () => {
+    const input = raster(160, 100, (x, y) => gray(143 + (x * y + 3 * x + y) % 108));
+    const bytes = await png(input);
+    const parameters = { method_knitting: 'filet', res_width: 63, res_height: 51 } as const;
+    const a = await generatePattern(bytes, 'tones.png', parameters);
+    const b = await generatePattern(bytes, 'tones.png', parameters);
+    expect(a).toMatchObject({
+      algorithmVersion: '4', width: 63, height: 91, legendHeight: 40,
+      legend: ['#000000', '#FFFFFF'],
+    });
+    const cells = await sharp(a.preview).raw().toBuffer();
+    const download = await sharp(a.png).raw().toBuffer();
+    expect(cells.length).toBe(63 * 51 * 3);
+    for (let i = 0; i < cells.length; i += 3) expect([0, white]).toContain(cells.readUIntBE(i, 3));
+    expect(download.subarray(0, cells.length).equals(cells)).toBe(true);
+    expect(a.png.equals(b.png)).toBe(true);
+    expect(a.preview.equals(b.preview)).toBe(true);
+  });
+
+  it('строит двухцветную схему максимального размера с легендой', async () => {
+    const bytes = await png(raster(10, 10, (x) => x < 5 ? 0x282828 : 0x555555));
+    const result = await generatePattern(bytes, 'max.png', {
+      method_knitting: 'filet', res_width: 2500, res_height: 2500,
+    });
+    expect(result).toMatchObject({ width: 2500, height: 2540, legend: ['#000000', '#FFFFFF'] });
+    expect(result.size).toBeLessThan(35_000_000);
+  }, 30_000);
+});
+
 describe('Адаптивная палитра интарсии', () => {
   it('оставляет без изменений растр с 32 исходными цветами', () => {
     const input = raster(32, 10, (x) => x * 0x080101);

@@ -282,7 +282,9 @@ try {
   await page.keyboard.press('Escape');
   await modal.waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 390, height: 844 });
-  await upload('Черно-белый.jpg', await sharp(contrasting).jpeg({ quality: 95 }).toBuffer());
+  // Both halves of the JPEG would disappear with a fixed threshold of 128.
+  const pale = await sharp(contrasting).linear(0.22, 176).jpeg({ quality: 95 }).toBuffer();
+  await upload('Черно-белый.jpg', pale);
   await page.locator('#pattern-preview').waitFor({ state: 'hidden' });
   await page.locator('#width').fill('10');
   await page.locator('#height').fill('10');
@@ -290,6 +292,14 @@ try {
   await page.locator('#generate').click();
   await visiblePattern(10, 10);
   await waitText('Схема сформирована и сохранена в истории.');
+  const visibleCells = await page.locator('#pattern-preview').evaluate((image) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    return Array.from(ctx.getImageData(0, 0, canvas.width, canvas.height).data);
+  });
   assert.deepEqual((await page.locator('.legend-text strong').allTextContents()).sort(), [
     '#000000',
     '#FFFFFF',
@@ -304,6 +314,30 @@ try {
   const filetPng = await readFile(await (await filetEvent).path());
   const filetInfo = await sharp(filetPng).metadata();
   assert.deepEqual([filetInfo.width, filetInfo.height], [768, 900]);
+  const saved = (await (await context.request.get(url + '/api/history')).json()).items;
+  const filet = saved.find((row) => row.method_knitting === 'filet');
+  assert.equal(filet.algorithm_version, '4');
+  assert.equal(filet.legend_height, 40);
+  const fileUrl = url + '/api/history/' + filet.id;
+  const original = await (await context.request.get(fileUrl + '/download')).body();
+  const preview = await (await context.request.get(fileUrl + '/preview')).body();
+  const cells = await sharp(original).removeAlpha().raw().toBuffer();
+  const historyCells = await sharp(preview).removeAlpha().raw().toBuffer();
+  assert.equal(cells.length, 10 * 50 * 3);
+  assert.deepEqual(cells.subarray(0, 300), historyCells);
+  const gridPixels = await sharp(filetPng).removeAlpha().raw().toBuffer();
+  const visiblePixels = Buffer.from(visibleCells);
+  // The 768×900 canvas fits 68 px per cell. Its top-left cell starts at (56, 91).
+  for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
+    const index = y * 10 + x;
+    const color = cells.readUIntBE(index * 3, 3);
+    const center = ((125 + y * 68) * 768 + 90 + x * 68) * 3;
+    assert.equal(gridPixels.readUIntBE(center, 3), color);
+    assert.equal(visiblePixels.readUIntBE(index * 4, 3), color);
+    assert.ok(color === 0 || color === 0xffffff);
+    if (y >= 3 && y <= 6) assert.equal(color, x < 5 ? 0 : 0xffffff);
+    if (y <= 1 || y >= 8) assert.equal(color, 0xffffff);
+  }
   if (screenshots) await writeFile(join(screenshots, 'filet-grid.png'), filetPng);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await historyNav.click();
