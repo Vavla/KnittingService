@@ -365,4 +365,25 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     const upload = await guest.upload();
     expect((await guest.generate(upload.json().id)).json().saved).toBe(false);
   });
+  it('отдаёт собранные ресурсы React, но не исходный код и приватные файлы', async () => {
+    const visitor = new Client();
+    const page = await visitor.get('/');
+    expect(page.status).toBe(200);
+    const html = page.body.toString();
+    expect(html).toContain('id="root"');
+    const script = /src="(\/assets\/[^"]+\.js)"/.exec(html)?.[1];
+    const style = /href="(\/assets\/[^"]+\.css)"/.exec(html)?.[1];
+    expect(script).toBeDefined();
+    expect(style).toBeDefined();
+    const js = await visitor.get(script!);
+    const css = await visitor.get(style!);
+    expect(js.status).toBe(200);
+    expect(js.headers['content-type']).toMatch(/javascript/);
+    expect(css.status).toBe(200);
+    expect(css.headers['content-type']).toMatch(/text\/css/);
+    expect(page.headers['content-security-policy']).toContain("script-src 'self'");
+    for (const path of ['/frontend/src/App.tsx', '/.env', '/data/permanent/a.png']) {
+      expect((await visitor.get(path)).status).toBe(404);
+    }
+  });
 });

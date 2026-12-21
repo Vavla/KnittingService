@@ -266,10 +266,18 @@ export async function createApp(pool: Pool, dataDirectory: string) {
   app.get('/', async (req, res) => {
     await workspaces.invalidate(workspaceToken(req));
     res.clearCookie(WORKSPACE_COOKIE, cookieOptions);
-    res.sendFile(resolve('frontend/index.html'));
+    res.sendFile(resolve('dist/frontend/index.html'));
   });
-  app.get('/style.css', (_req, res) => res.sendFile(resolve('frontend/style.css')));
-  app.get('/main.js', (_req, res) => res.sendFile(resolve('dist/frontend/main.js')));
+  // Vite assets are public; source files, credentials and user data are never served.
+  app.use(
+    '/assets',
+    express.static(resolve('dist/frontend/assets'), {
+      dotfiles: 'deny',
+      index: false,
+      immutable: true,
+      maxAge: '1y',
+    }),
+  );
   app.use((_req, res) =>
     res.status(404).json({ code: 'NOT_FOUND', message: 'Запрошенный ресурс не найден.' }),
   );
