@@ -1,6 +1,6 @@
 import { useRef, type FormEvent } from 'react';
 import type { GeneratedPattern, KnittingMethod, SourceImage } from '../types';
-import { MAX_CELLS, MIN_CELLS, schemeDimensions, techniqueName } from '../utils';
+import { MAX_CELLS, MIN_CELLS, photoDimensions, schemeDimensions, techniqueName } from '../utils';
 import { useObjectUrl } from '../useObjectUrl';
 import { GridMark, Icon } from './Icon';
 import { Legend } from './Legend';
@@ -50,6 +50,10 @@ export function Constructor({
   const chartUrl = useObjectUrl(pattern?.preview);
   const disabled = !ready || busy;
   const parametersDisabled = disabled || !source;
+  const suggestion = source && photoDimensions(source.info.width, source.info.height);
+  const modified = pattern && (pattern.info.res_width !== Number(width) ||
+    pattern.info.res_height !== Number(height) || pattern.info.method_knitting !== method);
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     onGenerate();
@@ -139,6 +143,9 @@ export function Constructor({
                 <option value="filet">Филейное вязание</option>
               </select>
             </label>
+            {method === 'intarsia' && (
+              <p className="field-hint">До 32 цветов. Близкие оттенки объединяются автоматически.</p>
+            )}
             <div className="dimensions">
               <label className="field">
                 <span>Ширина, клеток</span>
@@ -170,6 +177,17 @@ export function Constructor({
               </label>
             </div>
             <p className="field-hint">От 10 до 2500 клеток</p>
+            {suggestion && (
+              <button type="button" className="photo-size" id="photo-size"
+                disabled={parametersDisabled || (Number(width) === suggestion.width && Number(height) === suggestion.height)}
+                onClick={() => {
+                  onWidth(String(suggestion.width));
+                  onHeight(String(suggestion.height));
+                }}>
+                <Icon name="fit" size={16} />
+                По фото · {suggestion.width} × {suggestion.height}
+              </button>
+            )}
             <button
               id="generate"
               className="button button-primary build-button"
@@ -211,6 +229,9 @@ export function Constructor({
                   ? `${schemeDimensions(pattern.info.res_width, pattern.info.res_height)} · ${techniqueName(pattern.info.method_knitting)}`
                   : 'Загрузите изображение и задайте параметры схемы.'}
               </p>
+              {modified && <p className="stale-preview" role="status">
+                Параметры изменены. Постройте схему заново, чтобы обновить результат.
+              </p>}
             </div>
             <button
               id="download"

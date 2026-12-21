@@ -1,4 +1,5 @@
 import type { DecodedImage, Parameters } from '../images/validation.js';
+import { colorDistance, hasLargePalette, reducePalette } from './palette.js';
 
 export const WHITE = 0xffffff;
 
@@ -77,6 +78,7 @@ export function colorGrid(
   const imageRight = grid.imageX + source.width * step;
   const imageBottom = grid.imageY + source.height * step;
   const filet = method === 'filet';
+  const continuousTones = !filet && hasLargePalette(source.pixels);
   for (let row = 0; row < grid.rows; row++) {
     const top = grid.yBounds[row];
     const bottom = grid.yBounds[row + 1];
@@ -116,18 +118,49 @@ export function colorGrid(
           }
           if (areas) {
             let bestArea = -1;
+            let red = 0;
+            let green = 0;
+            let blue = 0;
             for (const [candidate, area] of areas) {
+              if (continuousTones) {
+                red += (candidate >> 16) * area;
+                green += ((candidate >> 8) & 255) * area;
+                blue += (candidate & 255) * area;
+              }
               if (area > bestArea || (area === bestArea && candidate < color)) {
                 color = candidate;
                 bestArea = area;
               }
             }
+            // A photograph often has no majority color in a cell; choosing the
+            // smallest RGB on ties darkens the result. Use the nearest actual
+            // color to the area-weighted average instead. Keep clear majorities
+            // and the original rule for low-color drawings to preserve edges.
+            if (continuousTones && bestArea * 2 <= totalArea) {
+              const mean =
+                (Math.round(red / totalArea) << 16) |
+                (Math.round(green / totalArea) << 8) |
+                Math.round(blue / totalArea);
+              let bestDistance = Infinity;
+              bestArea = -1;
+              for (const [candidate, area] of areas) {
+                const distance = colorDistance(mean, candidate);
+                if (distance < bestDistance ||
+                    (distance === bestDistance &&
+                      (area > bestArea || (area === bestArea && candidate < color)))) {
+                  color = candidate;
+                  bestDistance = distance;
+                  bestArea = area;
+                }
+              }
+            }
           } else color = brightness < totalArea * 128_000 ? 0 : WHITE;
         }
       }
-      palette.add(color);
+      if (filet) palette.add(color);
       setPixel(output, (row * grid.columns + column) * 3, color);
     }
   }
+  if (!filet) return reducePalette(output);
   return { pixels: output, colors: [...palette].sort((a, b) => a - b) };
 }

@@ -2,8 +2,7 @@ import type { KnittingMethod, PatternParameters } from './types';
 
 export const MIN_CELLS = 10;
 export const MAX_CELLS = 2500;
-export const MIN_ZOOM = 1;
-export const MAX_ZOOM = 10;
+export const MAX_ZOOM = 24;
 export const SIZE_ERROR = 'Ширина и высота схемы должны быть целыми числами от 10 до 2500 клеток.';
 
 export function parseParameters(
@@ -44,11 +43,23 @@ export function historyCount(count: number): string {
   return counted(count, ['схема', 'схемы', 'схем']);
 }
 
-export function fitZoom(width: number, height: number, availableWidth: number): number {
-  return Math.max(
-    MIN_ZOOM,
-    Math.min(MAX_ZOOM, Math.floor((availableWidth - 88) / width), Math.floor(400 / height)),
+export function fitZoom(width: number, height: number, availableWidth: number, availableHeight = 448): number {
+  const ratio = Math.min(
+    MAX_ZOOM,
+    Math.max(1, availableWidth - 84) / width,
+    Math.max(1, availableHeight - 48) / height,
   );
+  // An overview fits even a 2500×2500 chart. All larger zooms are integer
+  // pixels per stitch, so the grid cannot drift relative to the raster.
+  return ratio < 1 ? ratio : Math.floor(ratio);
+}
+
+export function photoDimensions(width: number, height: number) {
+  const scale = Math.min(1, 160 / Math.max(width, height));
+  return {
+    width: Math.max(MIN_CELLS, Math.round(width * scale)),
+    height: Math.max(MIN_CELLS, Math.round(height * scale)),
+  };
 }
 
 export function axisTicks(size: number, zoom: number): number[] {

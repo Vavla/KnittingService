@@ -290,8 +290,8 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     expect((await visitor.get(`/api/patterns/${id}/preview`)).status).toBe(404);
     expect((await visitor.generate(newSource.json().id)).status).toBe(400);
   });
-  it('ошибка обработки не меняет ранее сохранённые схемы и сохраняет возможность повтора', async () => {
-    // Make a valid but too colorful 10×100 image: the exact legend cannot hold all its colors at width 10.
+  it('многоцветное изображение формируется с полной легендой и доступно для повторной обработки', async () => {
+    // Previously, these 1000 colors overflowed the legend at width 10.
     const raw = Buffer.alloc(10 * 100 * 3);
     for (let i = 0; i < 1000; i++) {
       raw.writeUIntBE(i, 3 * i, 3);
@@ -301,13 +301,18 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
       .toBuffer();
     const uploaded = await guest.upload('many.png', many);
     expect(uploaded.status).toBe(201);
-    const error = await guest.generate(uploaded.json().id, 'intarsia', 10, 100);
-    expect(error.status).toBe(422);
-    expect(error.json().code).toBe('OUTIMAGE_003');
-    expect((await guest.get('/api/history')).json().items).toHaveLength(2);
+    const colored = await guest.generate(uploaded.json().id, 'intarsia', 10, 100);
+    expect(colored.status).toBe(201);
+    expect(colored.json().algorithmVersion).toBe('3');
+    expect(colored.json().legend.length).toBeLessThanOrEqual(32);
+    expect(colored.json().legendHeight).toBeLessThanOrEqual(600);
+    expect(colored.json().saved).toBe(true);
+    expect((await guest.get('/api/history')).json().items).toHaveLength(3);
+    expect((await guest.get(`/api/history/${patternId}/download`)).body.equals(downloaded)).toBe(true);
     const success = await guest.generate(uploaded.json().id, 'filet', 10, 100);
     expect(success.status).toBe(201);
-    expect((await guest.get('/api/history')).json().items).toHaveLength(3);
+    expect(success.json().legendHeight).toBe(40);
+    expect((await guest.get('/api/history')).json().items).toHaveLength(4);
   });
   it('ошибка операции PostgreSQL откатывает новые записи и не меняет старые изображения', async () => {
     await db.query(
@@ -327,7 +332,7 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
       expect((await guest.get(`/api/history/${patternId}/download`)).body.equals(downloaded)).toBe(
         true,
       );
-      expect((await guest.get('/api/history')).json().items).toHaveLength(3);
+      expect((await guest.get('/api/history')).json().items).toHaveLength(4);
     } finally {
       await db.query('DROP TRIGGER failure ON patterns');
       await db.query('DROP FUNCTION fail_pattern()');
@@ -339,7 +344,7 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     await migrate(db);
     await start();
     expect((await guest.get('/api/auth/me')).json().user.id).toBe(userId);
-    expect((await guest.get('/api/history')).json().items).toHaveLength(3);
+    expect((await guest.get('/api/history')).json().items).toHaveLength(4);
     expect((await guest.get(`/api/history/${patternId}/download`)).body.equals(downloaded)).toBe(
       true,
     );
@@ -359,7 +364,7 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     expect((await guest.post('/api/auth/login', { login: 'TestUser123@', password })).status).toBe(
       200,
     );
-    expect((await guest.get('/api/history')).json().items).toHaveLength(3);
+    expect((await guest.get('/api/history')).json().items).toHaveLength(4);
     await guest.post('/api/auth/logout');
     await guest.post('/api/workspace');
     const upload = await guest.upload();

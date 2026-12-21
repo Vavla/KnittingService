@@ -8,7 +8,11 @@ export function Legend({ colors, method }: { colors: string[]; method: KnittingM
         <h3>Легенда цветов</h3>
         <span>{colorCount(colors.length)}</span>
       </div>
-      <ul className={'legend-list' + (method === 'filet' ? ' legend-filet' : '')} id="legend">
+      <ul
+        className={'legend-list' + (method === 'filet' ? ' legend-filet' : '') +
+          (colors.length > 32 ? ' long-legend' : '')}
+        id="legend"
+      >
         {colors.map((color) => (
           <li className="legend-item" key={color}>
             <span className="swatch" style={{ backgroundColor: color }} aria-hidden="true" />

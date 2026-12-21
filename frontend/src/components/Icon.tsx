@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 
 export type IconName =
+  | 'grid'
+  | 'fit'
   | 'user'
   | 'upload'
   | 'download'
@@ -15,6 +17,8 @@ export type IconName =
   | 'refresh';
 
 const drawings: Record<IconName, ReactNode> = {
+  grid: <path d="M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18" />,
+  fit: <path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" />,
   user: (
     <>
       <circle cx="12" cy="8" r="3" />

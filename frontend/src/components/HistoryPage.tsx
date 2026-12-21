@@ -4,6 +4,8 @@ import type { HistoryEntry } from '../types';
 import { colorCount, historyCount, schemeDimensions, techniqueName } from '../utils';
 import { GridMark, Icon } from './Icon';
 import { PatternCanvas } from './PatternCanvas';
+import { exportPng, exportFilename, type ExportOptions } from '../exportPng';
+import { ExportDialog } from './ExportDialog';
 import { Legend } from './Legend';
 
 interface HistoryProps {
@@ -14,6 +16,7 @@ interface HistoryProps {
 export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
   const [items, setItems] = useState<HistoryEntry[]>([]);
   const [selected, setSelected] = useState<HistoryEntry | null>(null);
+  const [exportEntry, setExportEntry] = useState<HistoryEntry | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -78,11 +81,14 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
     });
   }
 
-  function download(entry: HistoryEntry) {
+  function download(entry: HistoryEntry, options: ExportOptions) {
+    setExportEntry(null);
     void perform(async (signal) => {
       const blob = await api.historyDownload(entry.id, signal);
+      if (signal.aborted) return;
+      const result = await exportPng(blob, entry, options);
       if (!signal.aborted) {
-        savePng(blob, entry.filename);
+        savePng(result, exportFilename(entry.filename, options));
         setStatus('Файл передан браузеру для сохранения.');
       }
     });
@@ -116,7 +122,7 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
               className="button button-primary"
               id="history-download"
               disabled={busy}
-              onClick={() => download(selected)}
+              onClick={() => setExportEntry(selected)}
             >
               <Icon name="download" />
               Скачать PNG
@@ -237,7 +243,7 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
                       className="button button-primary"
                       type="button"
                       disabled={busy}
-                      onClick={() => download(entry)}
+                      onClick={() => setExportEntry(entry)}
                     >
                       <Icon name="download" />
                       Скачать PNG
@@ -252,6 +258,8 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
           </p>
         </section>
       )}
+      {exportEntry && <ExportDialog chart={exportEntry} legendHeight={exportEntry.legend_height}
+        onClose={() => setExportEntry(null)} onConfirm={(options) => download(exportEntry, options)} />}
     </>
   );
 }

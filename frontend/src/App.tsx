@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, errorMessage, isUnauthorized, savePng } from './api';
+import { exportPng, exportFilename, type ExportOptions } from './exportPng';
+import { ExportDialog } from './components/ExportDialog';
 import { AuthDialog } from './components/AuthDialog';
 import { Constructor } from './components/Constructor';
 import { Header } from './components/Header';
@@ -19,7 +21,7 @@ import { parseParameters, SIZE_ERROR } from './utils';
 const GUEST_STATUS = 'Предпросмотр доступен без входа';
 
 function readRoute(): Route {
-  return window.location.hash === '#history' ? 'history' : 'constructor';
+  return window.location.hash.split('?')[0] === '#history' ? 'history' : 'constructor';
 }
 
 export default function App() {
@@ -37,6 +39,8 @@ export default function App() {
   const [error, setError] = useState('');
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [authError, setAuthError] = useState('');
+  const [exportOpen, setExportOpen] = useState(false);
+  const pendingExport = useRef<ExportOptions | null>(null);
 
   const navigate = useCallback((next: Route) => {
     const hash = next === 'history' ? '#history' : '#constructor';
@@ -45,7 +49,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const update = () => setRoute(readRoute());
+    const update = () => {
+      if (readRoute() === 'history') setExportOpen(false);
+      setRoute(readRoute());
+    };
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
@@ -60,6 +67,7 @@ export default function App() {
   function clearWorkspace() {
     setSource(null);
     setPattern(null);
+    setExportOpen(false);
     setWidth('36');
     setHeight('40');
     setMethod('intarsia');
@@ -180,26 +188,35 @@ export default function App() {
     );
   }
 
-  async function saveCurrent(current: GeneratedPattern) {
+  async function saveCurrent(current: GeneratedPattern, options: ExportOptions) {
     const blob = await api.download(current.info);
-    savePng(blob, current.info.filename);
     setPattern((previous) =>
       previous?.info.id === current.info.id
         ? { ...previous, info: { ...previous.info, saved: true } }
         : previous,
     );
+    savePng(await exportPng(blob, current.info, options), exportFilename(current.info.filename, options));
     setStatus('Файл передан браузеру для сохранения. Схема доступна в истории.');
   }
 
   function download() {
     if (!pattern || operationLock.current) return;
+    pendingExport.current = null;
+    if (!user) openAuth('download');
+    else setExportOpen(true);
+  }
+
+  function confirmExport(options: ExportOptions) {
+    if (!pattern || operationLock.current) return;
+    setExportOpen(false);
+    pendingExport.current = options;
     if (!user) {
       openAuth('download');
       return;
     }
     void run(
       'download',
-      () => saveCurrent(pattern),
+      () => saveCurrent(pattern, options),
       (failure) => {
         if (isUnauthorized(failure)) {
           setUser(null);
@@ -232,7 +249,10 @@ export default function App() {
         if (intent === 'history') {
           navigate('history');
         } else if (intent === 'download' && pattern && !response.workspace_reset) {
-          await saveCurrent(pattern);
+          // A guest sees the login first. Only resume a confirmed export if
+          // the server session expired during an authorized download.
+          if (pendingExport.current) await saveCurrent(pattern, pendingExport.current);
+          else setExportOpen(true);
         } else if (intent === 'download' && response.workspace_reset) {
           setStatus('Вход выполнен. Постройте схему в новом сеансе.');
         }
@@ -329,6 +349,10 @@ export default function App() {
           />
         )}
       </main>
+      {exportOpen && pattern && user && !auth && visibleRoute === 'constructor' && (
+        <ExportDialog chart={pattern.info} legendHeight={pattern.info.legendHeight}
+          onClose={() => setExportOpen(false)} onConfirm={confirmExport} />
+      )}
       {auth && (
         <AuthDialog
           state={auth}

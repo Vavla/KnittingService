@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 
@@ -87,7 +87,9 @@ try {
     );
   };
 
-  await page.goto(url, { waitUntil: 'networkidle' });
+  const sourceTag = encodeURIComponent(process.env.BROWSER_LINK_SOURCE || 'example.org');
+  await page.goto(url + '/?utm_source=' + sourceTag + '#constructor', { waitUntil: 'networkidle' });
+  assert.equal(page.url(), url + '/#constructor');
   await waitText('Предпросмотр доступен без входа');
   await screenshot('01-initial.png');
   assert.equal((await context.request.get(url + '/api/history')).status(), 401);
@@ -117,6 +119,13 @@ try {
   await page.waitForFunction(() => document.querySelector('#zoom-value')?.textContent === '10×');
   await screenshot('02-constructor.png');
   const originalSrc = await page.locator('#pattern-preview').getAttribute('src');
+  await page.evaluate(() => { window.location.hash = '#constructor?utm_source=news'; });
+  await page.waitForFunction(() => window.location.hash === '#constructor');
+  assert.equal(await page.locator('#pattern-preview').getAttribute('src'), originalSrc);
+  await page.locator('.grid-switch').click();
+  assert.equal(await page.locator('.cell-grid').count(), 0);
+  await page.locator('.grid-switch').click();
+  assert.equal(await page.locator('.cell-grid').count(), 1);
   await page.getByRole('button', { name: 'Уменьшить масштаб' }).click();
   assert.equal(await page.locator('#zoom-value').textContent(), '9×');
   assert.equal(
@@ -162,15 +171,23 @@ try {
   await modal.getByRole('button', { name: 'Показать пароль' }).click();
   assert.equal(await modal.locator('#password').getAttribute('type'), 'text');
   await modal.getByRole('button', { name: 'Скрыть пароль' }).click();
-  const downloadEvent = page.waitForEvent('download');
   await modal.locator('#register-button').click();
+  await modal.getByRole('heading', { name: 'Скачать схему' }).waitFor();
+  assert.equal(await page.locator('#export-format').inputValue(), 'grid');
+  await page.locator('#export-cell-size').fill('129');
+  assert.equal(await page.locator('#confirm-export').isEnabled(), false);
+  await page.locator('#export-cell-size').fill('12');
+  const gridDimensions = (await page.locator('#export-dimensions').textContent()).match(/(\d+) × (\d+)/).slice(1).map(Number);
+  await screenshot('03b-export.png');
+  const downloadEvent = page.waitForEvent('download');
+  await page.locator('#confirm-export').click();
   const download = await downloadEvent;
-  assert.equal(download.suggestedFilename(), 'Тюльпан_схема.png');
-  const downloaded = await readFile(await download.path());
-  const metadata = await sharp(downloaded).metadata();
-  assert.equal(metadata.width, 36);
-  assert.ok(metadata.height > 40);
-  assert.equal(metadata.format, 'png');
+  assert.equal(download.suggestedFilename(), 'Тюльпан_схема_сетка.png');
+  const gridDownloaded = await readFile(await download.path());
+  const gridMetadata = await sharp(gridDownloaded).metadata();
+  assert.deepEqual([gridMetadata.width, gridMetadata.height], gridDimensions);
+  assert.equal(gridMetadata.format, 'png');
+  if (screenshots) await writeFile(join(screenshots, 'exported-grid.png'), gridDownloaded);
   await waitText('Файл передан браузеру для сохранения. Схема доступна в истории.');
   assert.equal(await page.locator('#account-status').textContent(), login);
   await visiblePattern(36, 40);
@@ -181,7 +198,29 @@ try {
   assert.equal(await historyPanel.locator('.history-item').count(), 1);
   const historyBody = await (await context.request.get(url + '/api/history')).json();
   const firstId = historyBody.items[0].id;
+  const originalResponse = await context.request.get(url + '/api/history/' + firstId + '/download');
+  assert.equal(originalResponse.status(), 200);
+  const downloaded = await originalResponse.body();
+  const metadata = await sharp(downloaded).metadata();
+  assert.equal(metadata.width, 36);
   assert.equal(metadata.height, 40 + historyBody.items[0].legend_height);
+  // The center of the first cell is unchanged; its boundary has a visible grid line.
+  const originalPixel = await sharp(downloaded).extract({ left: 0, top: 0, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+  const gridCenter = await sharp(gridDownloaded).extract({ left: 60, top: 96, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+  const gridLine = await sharp(gridDownloaded).extract({ left: 54, top: 90, width: 1, height: 1 }).removeAlpha().raw().toBuffer();
+  assert.deepEqual(gridCenter, originalPixel);
+  assert.notDeepEqual(gridLine, originalPixel);
+  const rgbOriginal = await sharp(downloaded).removeAlpha().raw().toBuffer();
+  const rgbGrid = await sharp(gridDownloaded).removeAlpha().raw().toBuffer();
+  for (let y = 0; y < 40; y++) for (let x = 0; x < 36; x++) {
+    const offset = (y * 36 + x) * 3;
+    const center = ((96 + 12 * y) * gridMetadata.width + 60 + 12 * x) * 3;
+    assert.equal(rgbGrid.readUIntBE(center, 3), rgbOriginal.readUIntBE(offset, 3));
+  }
+  for (const [i, hex] of historyBody.items[0].legend.entries()) {
+    const offset = ((652 + 30 * Math.floor(i / 3)) * gridMetadata.width + 35 + (i % 3) * 150) * 3;
+    assert.equal(rgbGrid.readUIntBE(offset, 3), Number.parseInt(hex.slice(1), 16));
+  }
   await page.waitForFunction(() =>
     [...document.querySelectorAll('.history-thumbnail img')].every(
       (image) => image.complete && image.naturalWidth > 0,
@@ -196,12 +235,36 @@ try {
       document.querySelector('#history-preview')?.naturalWidth === 36,
   );
   await screenshot('06-history-detail.png');
-  const repeatEvent = page.waitForEvent('download');
   await page.locator('#history-download').click();
+  await page.locator('#export-format').selectOption('original');
+  const repeatEvent = page.waitForEvent('download');
+  await page.locator('#confirm-export').click();
   const again = await repeatEvent;
+  assert.equal(again.suggestedFilename(), 'Тюльпан_схема.png');
   assert.deepEqual(await readFile(await again.path()), downloaded);
+  await page.locator('#history-download').click();
+  await page.locator('#export-cell-size').fill('20');
+  const enlargedDimensions = (await page.locator('#export-dimensions').textContent()).match(/(\d+) × (\d+)/).slice(1).map(Number);
+  const enlargedEvent = page.waitForEvent('download');
+  await page.locator('#confirm-export').click();
+  const enlargedImage = await sharp(await readFile(await (await enlargedEvent).path())).metadata();
+  assert.deepEqual([enlargedImage.width, enlargedImage.height], enlargedDimensions);
+  assert.ok(enlargedImage.width > gridMetadata.width);
   await page.getByRole('button', { name: 'К истории' }).click();
   assert.equal(await historyPanel.locator('.history-item').count(), 1);
+  await historyPanel.getByRole('button', { name: 'Скачать PNG' }).first().click();
+  await page.locator('#export-format').selectOption('custom');
+  await page.locator('#export-width').fill('200');
+  assert.equal(await page.locator('#confirm-export').isEnabled(), false);
+  await page.locator('#export-width').fill('1000');
+  await page.locator('#export-height').fill('1200');
+  await screenshot('06b-custom.png');
+  const customEvent = page.waitForEvent('download');
+  await page.locator('#confirm-export').click();
+  const custom = await readFile(await (await customEvent).path());
+  const exact = await sharp(custom).metadata();
+  assert.deepEqual([exact.width, exact.height], [1000, 1200]);
+  if (screenshots) await writeFile(join(screenshots, 'custom-grid.png'), custom);
   await constructorNav.click();
   await visiblePattern(36, 40);
 
@@ -212,6 +275,13 @@ try {
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await screenshot('07-mobile.png');
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.locator('#download').click();
+  await page.locator('#export-format').selectOption('custom');
+  assert.equal(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+  await page.keyboard.press('Escape');
+  await modal.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 390, height: 844 });
   await upload('Черно-белый.jpg', await sharp(contrasting).jpeg({ quality: 95 }).toBuffer());
   await page.locator('#pattern-preview').waitFor({ state: 'hidden' });
   await page.locator('#width').fill('10');
@@ -225,6 +295,16 @@ try {
     '#FFFFFF',
   ]);
   await assertNoHorizontalOverflow();
+  await page.locator('#download').click();
+  await page.locator('#export-format').selectOption('custom');
+  await page.locator('#export-width').fill('768');
+  await page.locator('#export-height').fill('900');
+  const filetEvent = page.waitForEvent('download');
+  await page.locator('#confirm-export').click();
+  const filetPng = await readFile(await (await filetEvent).path());
+  const filetInfo = await sharp(filetPng).metadata();
+  assert.deepEqual([filetInfo.width, filetInfo.height], [768, 900]);
+  if (screenshots) await writeFile(join(screenshots, 'filet-grid.png'), filetPng);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await historyNav.click();
   await page.waitForFunction(
@@ -260,7 +340,8 @@ try {
   assert.equal(await historyPanel.count(), 0);
   await modal.getByRole('button', { name: 'Закрыть' }).click();
 
-  await page.goto(url + '/#history', { waitUntil: 'networkidle' });
+  await page.goto(url + '/?utm_source=' + sourceTag + '&utm_medium=referral#history', { waitUntil: 'networkidle' });
+  assert.equal(page.url(), url + '/#history');
   await modal.getByRole('heading', { name: 'Вход в аккаунт' }).waitFor();
   assert.equal(await historyPanel.count(), 0);
   await modal.getByRole('button', { name: 'Зарегистрироваться' }).click();
@@ -289,6 +370,56 @@ try {
   assert.equal(await page.locator('#account-status').textContent(), 'Гость');
   await upload('Тюльпан.png', sample);
   assert.equal(await page.locator('#generate').isEnabled(), true);
+  const tones = Buffer.alloc(160 * 160 * 3);
+  for (let y = 0; y < 160; y++) for (let x = 0; x < 160; x++) {
+    const i = (y * 160 + x) * 3;
+    tones[i] = Math.floor(x * 1.5);
+    tones[i + 1] = Math.floor(y * 1.5);
+    tones[i + 2] = (x + y) % 256;
+  }
+  await upload('Оттенки.jpg', await sharp(tones, { raw: { width: 160, height: 160, channels: 3 } }).jpeg().toBuffer());
+  await page.locator('#technique').selectOption('intarsia');
+  await page.locator('#width').fill('10');
+  await page.locator('#height').fill('100');
+  await page.locator('#generate').click();
+  await visiblePattern(10, 100);
+  const paletteCount = await page.locator('.legend-text strong').count();
+  assert.ok(paletteCount > 2 && paletteCount <= 32);
+  await assertNoHorizontalOverflow();
+  assert.equal(await page.locator('#legend').evaluate((el) => el.scrollHeight <= el.clientHeight), true);
+  await screenshot('08-many-colors.png');
+  await page.locator('#photo-size').click();
+  assert.equal(await page.locator('#width').inputValue(), '160');
+  assert.equal(await page.locator('#height').inputValue(), '160');
+  await page.locator('.stale-preview').waitFor();
+  await page.locator('#generate').click();
+  await visiblePattern(160, 160);
+  await page.locator('.grid-switch').click();
+  assert.equal(await page.locator('.cell-grid').count(), 1);
+  await page.locator('.chart-scroll').evaluate((node) => { node.scrollTop = 218; });
+  const centerRow = () => page.locator('.chart-scroll').evaluate((node) => {
+    const raster = node.querySelector('.chart-raster').getBoundingClientRect();
+    return (node.getBoundingClientRect().top + node.clientHeight / 2 - raster.top) / raster.height * 160;
+  });
+  const beforeZoom = await centerRow();
+  await page.getByRole('button', { name: 'Увеличить масштаб' }).click();
+  assert.ok(Math.abs(await centerRow() - beforeZoom) < 0.5);
+  await page.locator('.fit-button').click();
+  await page.locator('#width').fill('800');
+  await page.locator('#height').fill('600');
+  await page.locator('#generate').click();
+  await visiblePattern(800, 600);
+  for (const width of [1280, 768, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    await page.waitForFunction(() => {
+      const scroll = document.querySelector('.chart-scroll');
+      return scroll.scrollWidth <= scroll.clientWidth && scroll.scrollHeight <= scroll.clientHeight;
+    });
+    const toolbarFits = await page.locator('.chart-toolbar').evaluate((el) => el.scrollWidth <= el.clientWidth);
+    assert.equal(toolbarFits, true);
+    await assertNoHorizontalOverflow();
+  }
+  await screenshot('09-mobile-overview.png');
   assert.deepEqual(pageErrors, []);
   assert.ok(
     !consoleErrors.some((message) =>

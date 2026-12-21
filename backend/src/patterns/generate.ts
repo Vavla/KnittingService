@@ -9,7 +9,7 @@ import {
 import { buildGrid, colorGrid, hex } from './grid.js';
 import { renderLegend } from './legend.js';
 
-export const ALGORITHM_VERSION = '1';
+export const ALGORITHM_VERSION = '3';
 export interface PatternResult {
   png: Buffer;
   preview: Buffer;
