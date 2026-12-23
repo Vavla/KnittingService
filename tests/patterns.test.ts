@@ -404,9 +404,13 @@ describe('IMGF_016 — проверка готового PNG и предпрос
     const fake = await png({ width: result.width, height: result.height, pixels: damaged });
     for (const change of [
       { filename: 'abc.png' }, { legend: ['#000000'] }, { width: 11 }, { preview: result.png },
+      { png: result.png.subarray(0, -12), size: result.png.length - 12 },
       { png: fake, size: fake.length }, { preview: Buffer.from('broken') },
     ]) await expect(check(change)).rejects.toMatchObject({ code: 'OUTIMAGE_004' });
     await expect(check({ png: Buffer.alloc(0) })).rejects.toMatchObject({ code: 'OUTIMAGE_002' });
+    await expect(check({ png: Buffer.alloc(35_000_000) })).rejects.toMatchObject({
+      code: 'OUTIMAGE_002', message: expect.stringContaining('Уменьшите размеры схемы'),
+    });
     const mono = { ...params, method_knitting: 'filet' } as const;
     await expect(verifyResult(result, 'Нить.png', input, mono, grid, input.pixels))
       .rejects.toMatchObject({ code: 'OUTIMAGE_004' });

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { credentials } from '../backend/src/auth/validation.js';
 import {
@@ -62,6 +63,9 @@ describe('INIMAGE_001–INIMAGE_005, OUTIMAGE_010', () => {
     expect(correctFilename(Buffer.from(name).toString('latin1'))).toBe(name);
     expect(outputFilename(name)).toBe('Рисунок-01_схема.png');
   });
+  it.each(['Ёлка.png', 'мёд.jpg'])('соблюдает явные диапазоны А–Я и а–я для %s', (filename) => {
+    expect(() => validateFilename(filename)).toThrow(/кроме Ё и ё/);
+  });
   it('проверяет реальные форматы PNG и JPEG независимо от регистра', async () => {
     const img = sharp({ create: { width: 12, height: 10, channels: 3, background: '#245678' } });
     const png = await img.clone().png().toBuffer();
@@ -86,6 +90,23 @@ describe('INIMAGE_001–INIMAGE_005, OUTIMAGE_010', () => {
     }
     bytes[bytes.length - 1] ^= 1;
     await expect(decodeImage(bytes, 'Кот.png')).rejects.toMatchObject({ code: 'INIMAGE_005' });
+  });
+  it('принимает корректный PNG на один байт меньше предела', async () => {
+    const image = await sharp({ create: { width: 10, height: 10, channels: 3, background: '#456' } })
+      .png().toBuffer();
+    // Insert valid private ancillary chunks before IEND, without changing the raster.
+    let remaining = MAX_INPUT_BYTES - 1 - image.length;
+    const chunks = [image.subarray(0, -12)];
+    while (remaining > 0) {
+      const chunk = Buffer.alloc(Math.min(remaining, 1_000_000));
+      chunk.writeUInt32BE(chunk.length - 12, 0);
+      chunk.write('paDd', 4, 'ascii');
+      chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+      chunks.push(chunk);
+      remaining -= chunk.length;
+    }
+    const bytes = Buffer.concat([...chunks, image.subarray(-12)]);
+    expect((await decodeImage(bytes, 'Край.png')).info.size).toBe(19_999_999);
   });
   it('отклоняет пустой файл и файл ровно 20 000 000 байт', async () => {
     for (const bytes of [Buffer.alloc(0), Buffer.alloc(MAX_INPUT_BYTES)])

@@ -1,6 +1,8 @@
 import sharp from 'sharp';
 import { ApiError } from '../errors.js';
-import { MAX_OUTPUT_BYTES, outputFilename, type DecodedImage, type Parameters } from '../images/validation.js';
+import {
+  completePng, MAX_OUTPUT_BYTES, outputFilename, type DecodedImage, type Parameters,
+} from '../images/validation.js';
 import type { PatternResult } from './generate.js';
 import { hex, WHITE, type Grid } from './grid.js';
 import { renderLegend } from './legend.js';
@@ -10,7 +12,7 @@ function rejectOutput(): never {
 }
 
 async function readRaster(bytes: Buffer, width: number, height: number): Promise<Buffer> {
-  if (!bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) rejectOutput();
+  if (!completePng(bytes)) rejectOutput();
   const { data, info } = await sharp(bytes, { failOn: 'warning', limitInputPixels: width * height })
     .raw()
     .toBuffer({ resolveWithObject: true })

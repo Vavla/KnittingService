@@ -44,7 +44,7 @@ export function validateFilename(filename: string): ImageInfo['extension'] {
   if (match[1].length > 30 || /[^A-Za-zА-Яа-я0-9_-]/u.test(match[1])) {
     invalid(
       'INIMAGE_004',
-      'Имя файла без расширения: от 1 до 30 латинских или русских букв, цифр, символов _ и -.',
+      'Имя файла без расширения должно содержать от 1 до 30 символов. Допустимы латинские и русские буквы (кроме Ё и ё), цифры, _ и -.',
     );
   }
   return match[2].toLowerCase() as ImageInfo['extension'];
@@ -77,13 +77,14 @@ export function validateParameters(body: unknown): Parameters {
 }
 
 // Some decoders return the complete raster even if the last chunk was lost.
-function completePng(bytes: Buffer): boolean {
+export function completePng(bytes: Buffer): boolean {
+  if (!bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return false;
   for (let offset = 8; offset + 12 <= bytes.length;) {
     const length = bytes.readUInt32BE(offset);
     const end = offset + 8 + length;
     if (end + 4 > bytes.length ||
         crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false;
-    if (bytes.readUInt32BE(offset + 4) === 0x49454e44) return length === 0; // IEND
+    if (bytes.readUInt32BE(offset + 4) === 0x49454e44) return length === 0 && end + 4 === bytes.length;
     offset = end + 4;
   }
   return false;
