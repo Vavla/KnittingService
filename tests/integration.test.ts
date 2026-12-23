@@ -199,7 +199,7 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
       'AUTH_REQUIRED',
     );
   });
-  it('регистрация после предпросмотра сохраняет результат только при скачивании', async () => {
+  it('обычная регистрация без попытки скачивания не записывает гостевую схему', async () => {
     const registered = await guest.post('/api/auth/register', { login: 'TestUser123@', password });
     expect(registered.status).toBe(201);
     userId = registered.json().user.id;
@@ -221,6 +221,27 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     expect((await guest.get('/api/history')).json().items).toHaveLength(1);
     const source = await guest.get(`/api/history/${patternId}/original`);
     expect(source.body.equals(fixture)).toBe(true);
+  });
+  it('сохраняет гостевую схему при входе из скачивания до выбора файла, без дубликатов', async () => {
+    const user = new Client();
+    const login = 'DownloadUser';
+    await user.post('/api/auth/register', { login, password });
+    await user.post('/api/auth/logout');
+    await user.post('/api/workspace');
+    const source = await user.upload();
+    const chart = (await user.generate(source.json().id)).json();
+    const savePath = '/api/patterns/' + chart.id + '/save';
+    expect((await user.post(savePath)).status).toBe(401);
+    const body = { login, password, download_pattern_id: chart.id };
+    expect((await user.post('/api/auth/login', { ...body, password: 'WrongPass123@' })).status).toBe(401);
+    expect((await db.query('SELECT 1 FROM patterns WHERE id=$1', [chart.id])).rowCount).toBe(0);
+    const signed = await user.post('/api/auth/login', body);
+    expect(signed.json().saved_pattern_id).toBe(chart.id);
+    expect((await user.get('/api/history')).json().items).toHaveLength(1);
+    expect((await user.post(savePath)).json().saved).toBe(true);
+    expect((await user.post(chart.download_url)).status).toBe(200);
+    expect((await user.get('/api/history')).json().items).toHaveLength(1);
+    expect((await guest.post(savePath)).status).toBe(404);
   });
   it('автоматическое сохранение при входе до формирования, повторное построение с другой техникой', async () => {
     const generated = await guest.generate(sourceId, 'filet', 11, 13);
@@ -252,7 +273,8 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     const hashes = (await db.query('SELECT password_hash FROM users ORDER BY login')).rows.map(
       (row) => row.password_hash,
     );
-    expect(new Set(hashes).size).toBe(2);
+    expect(hashes.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(hashes).size).toBe(hashes.length);
     for (const hash of hashes) {
       expect(hash).toMatch(/^\$argon2id\$/);
       expect(await argon2.verify(hash, password)).toBe(true);
@@ -343,6 +365,36 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
       await db.query('DROP FUNCTION fail_pattern()');
     }
     expect((await guest.get('/api/health')).status).toBe(200);
+  });
+  it('показывает копию до записи, сохраняет её при сбое БД и повторяет только запись', async () => {
+    const visitor = new Client();
+    await visitor.post('/api/auth/register', { login: 'RetrySaveUser', password });
+    await visitor.post('/api/workspace');
+    const image = (await visitor.upload()).json();
+    const create = async () => (await visitor.post('/api/patterns', {
+      image_id: image.id, res_width: 12, res_height: 12,
+      method_knitting: 'intarsia', preview_first: true,
+    })).json();
+    const result = await create();
+    expect(result).toMatchObject({ saved: false, save_pending: true });
+    const preview = await visitor.get(result.preview_url);
+    expect(preview.status).toBe(200);
+    expect((await visitor.get('/api/history')).json().items).toHaveLength(0);
+    const path = '/api/patterns/' + result.id + '/save';
+    await db.query('ALTER TABLE patterns ADD CONSTRAINT reject_new CHECK (false) NOT VALID');
+    try {
+      expect((await visitor.post(path)).status).toBe(500);
+      expect((await visitor.get(result.preview_url)).body.equals(preview.body)).toBe(true);
+      expect((await db.query('SELECT 1 FROM images WHERE id=$1', [image.id])).rowCount).toBe(0);
+    } finally {
+      await db.query('ALTER TABLE patterns DROP CONSTRAINT reject_new');
+    }
+    expect((await visitor.post(path)).json().saved).toBe(true);
+    expect((await visitor.get('/api/history')).json().items).toHaveLength(1);
+    const second = await create();
+    await visitor.call('DELETE', '/api/workspace');
+    expect((await visitor.get(second.preview_url)).status).toBe(404);
+    expect((await visitor.get('/api/history')).json().items).toHaveLength(2);
   });
   it('перезапуск сервера сохраняет учётную запись, историю, файлы и авторизованную сессию', async () => {
     await stop();

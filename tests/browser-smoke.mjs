@@ -157,6 +157,38 @@ try {
   assert.equal(await page.locator('#pattern-preview').getAttribute('src'), originalSrc);
   await page.locator('#width').fill('36');
 
+  // UIF_009: a new tab inherits sessionStorage from its opener but owns a
+  // separate image. Reload only that tab and replay its old header.
+  const [second] = await Promise.all([
+    context.waitForEvent('page'),
+    page.evaluate(() => { window.open('/', '_blank'); }),
+  ]);
+  await second.locator('#choose-file:enabled').waitFor();
+  await second.locator('#file').setInputFiles({ name: 'Другая.png', mimeType: 'image/png', buffer: contrasting });
+  const built = second.waitForResponse((r) => r.url().endsWith('/api/patterns'));
+  await second.locator('#generate:enabled').click();
+  const otherPattern = await (await built).json();
+  await second.locator('#pattern-preview').waitFor();
+  const previousPage = await second.evaluate(() => sessionStorage.getItem('knitting.page'));
+  assert.notEqual(previousPage, await page.evaluate(() => sessionStorage.getItem('knitting.page')));
+  const oldCookies = await context.cookies();
+  const replay = () => context.request.get(url + otherPattern.preview_url, {
+    headers: { 'X-Workspace-Id': previousPage, Cookie: oldCookies.map(c => c.name + '=' + c.value).join('; ') },
+  });
+  assert.equal((await replay()).status(), 200);
+  await second.reload({ waitUntil: 'networkidle' });
+  await second.locator('#choose-file:enabled').waitFor();
+  assert.equal(await second.locator('#pattern-preview').count(), 0);
+  assert.equal((await replay()).status(), 404);
+  await second.close();
+  await page.bringToFront();
+  await page.locator('#width').fill('37');
+  await page.locator('#generate').click();
+  await visiblePattern(37, 40);
+  await page.locator('#width').fill('36');
+  await page.locator('#generate').click();
+  await visiblePattern(36, 40);
+
   // The guest may inspect the result, but a full PNG requires authorization.
   await page.locator('#download').click();
   await modal.getByRole('heading', { name: 'Вход в аккаунт' }).waitFor();
@@ -173,6 +205,12 @@ try {
   await modal.getByRole('button', { name: 'Скрыть пароль' }).click();
   await modal.locator('#register-button').click();
   await modal.getByRole('heading', { name: 'Скачать схему' }).waitFor();
+  const afterRegister = (await (await context.request.get(url + '/api/history')).json()).items;
+  assert.equal(afterRegister.length, 1);
+  await page.keyboard.press('Escape');
+  await modal.waitFor({ state: 'hidden' });
+  assert.equal((await (await context.request.get(url + '/api/history')).json()).items.length, 1);
+  await page.locator('#download').click();
   assert.equal(await page.locator('#export-format').inputValue(), 'grid');
   await page.locator('#export-cell-size').fill('129');
   assert.equal(await page.locator('#confirm-export').isEnabled(), false);

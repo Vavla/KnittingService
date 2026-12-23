@@ -23,6 +23,8 @@ interface ConstructorProps {
   onUpload: (file: File) => void;
   onGenerate: () => void;
   onDownload: () => void;
+  onRetryPreview: () => void;
+  onRetrySave: () => void;
   onRetry: () => void;
 }
 
@@ -43,6 +45,8 @@ export function Constructor({
   onUpload,
   onGenerate,
   onDownload,
+  onRetryPreview,
+  onRetrySave,
   onRetry,
 }: ConstructorProps) {
   const fileInput = useRef<HTMLInputElement>(null);
@@ -207,6 +211,12 @@ export function Constructor({
                 {error}
               </p>
             )}
+            {pattern?.saveFailed && (
+              <button className="button button-secondary retry-button" type="button"
+                disabled={disabled} onClick={onRetrySave}>
+                <Icon name="refresh" />Повторить сохранение
+              </button>
+            )}
             {!ready && !busy && (
               <button
                 type="button"
@@ -244,7 +254,16 @@ export function Constructor({
               Скачать PNG
             </button>
           </div>
-          {pattern ? (
+          {pattern && !pattern.preview ? (
+            <div className="chart-surface empty-chart">
+              {busy ? <p>Подготовка предпросмотра…</p> : <>
+                <p role="alert">Не удалось загрузить предпросмотр схемы.</p>
+                <button className="button button-secondary retry-button" type="button" onClick={onRetryPreview}>
+                  <Icon name="refresh" />Повторить загрузку
+                </button>
+              </>}
+            </div>
+          ) : pattern ? (
             <>
               <PatternCanvas
                 key={pattern.info.id}

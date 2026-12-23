@@ -28,9 +28,37 @@ export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
 }
 
+const pageKey = 'knitting.page';
+let pageId: string | undefined;
+
+// sessionStorage may be copied into a newly opened tab. Only a reload
+// of the same document should reclaim the previous workspace.
+async function openWorkspace() {
+  const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  if (!pageId && navigation?.type === 'reload') {
+    try {
+      pageId = sessionStorage.getItem(pageKey) || undefined;
+    } catch { /* Storage is optional. The pagehide handler also releases the workspace. */ }
+  }
+  const result = await json<{ id: string }>('/api/workspace', post({ scope: 'page' }));
+  pageId = result.id;
+  try {
+    sessionStorage.setItem(pageKey, pageId);
+  } catch { /* The active id remains in memory. */ }
+}
+
+export function releaseWorkspace(event: PageTransitionEvent) {
+  if (!event.persisted && pageId) {
+    void request('/api/workspace', { method: 'DELETE', keepalive: true }).catch(() => undefined);
+  }
+}
+
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (pageId) headers.set('X-Workspace-Id', pageId);
   const response = await fetch(path, {
     ...init,
+    headers,
     cache: 'no-store',
     credentials: 'same-origin',
   });
@@ -65,11 +93,11 @@ function historyPath(id: string): string {
 
 export const api = {
   session: () => json<{ user: User | null }>('/api/auth/me'),
-  openWorkspace: () => json<{ id: string }>('/api/workspace', post()),
-  authenticate: (mode: AuthMode, login: string, password: string) =>
-    json<{ user: User; workspace_reset: boolean; message: string }>(
+  openWorkspace,
+  authenticate: (mode: AuthMode, login: string, password: string, downloadId?: string) =>
+    json<{ user: User; workspace_reset: boolean; message: string; saved_pattern_id?: string; save_error?: string }>(
       '/api/auth/' + mode,
-      post({ login, password }),
+      post({ login, password, download_pattern_id: downloadId }),
     ),
   logout: () => json<{ message: string }>('/api/auth/logout', post()),
   upload: (file: File) => {
@@ -78,7 +106,9 @@ export const api = {
     return json<SourceInfo>('/api/images', { method: 'POST', body: form });
   },
   generate: (imageId: string, parameters: PatternParameters) =>
-    json<PatternInfo>('/api/patterns', post({ image_id: imageId, ...parameters })),
+    json<PatternInfo>('/api/patterns', post({ image_id: imageId, ...parameters, preview_first: true })),
+  save: (pattern: PatternInfo) =>
+    json<PatternInfo>('/api/patterns/' + encodeURIComponent(pattern.id) + '/save', post()),
   preview: async (pattern: PatternInfo) => (await request(pattern.preview_url)).blob(),
   download: async (pattern: PatternInfo) => (await request(pattern.download_url, post())).blob(),
   history: (signal?: AbortSignal) => json<{ items: HistoryEntry[] }>('/api/history', { signal }),

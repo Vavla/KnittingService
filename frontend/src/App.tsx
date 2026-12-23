@@ -12,6 +12,7 @@ import type {
   AuthState,
   GeneratedPattern,
   KnittingMethod,
+  PatternInfo,
   Route,
   SourceImage,
   User,
@@ -160,6 +161,39 @@ export default function App() {
       },
     );
 
+  function updatePattern(id: string, change: Partial<GeneratedPattern>) {
+    setPattern((current) => current?.info.id === id ? { ...current, ...change } : current);
+  }
+
+  async function showPreview(info: PatternInfo) {
+    try {
+      const preview = await api.preview(info);
+      updatePattern(info.id, { preview });
+      setStatus(info.save_pending ? 'Сохранение схемы в истории…' : info.message);
+    } catch (failure) {
+      if (recoverWorkspace(failure)) return false;
+      setStatus('Схема построена.');
+      setError(errorMessage(failure));
+    }
+    return true;
+  }
+
+  async function saveToHistory(info: PatternInfo) {
+    try {
+      const saved = await api.save(info);
+      updatePattern(info.id, { info: saved, saveFailed: false });
+      setStatus(saved.message);
+      return true;
+    } catch (failure) {
+      if (recoverWorkspace(failure)) return false;
+      if (isUnauthorized(failure)) setUser(null);
+      updatePattern(info.id, { saveFailed: true });
+      setStatus('Схема построена. Сохранение в истории не подтверждено.');
+      setError(errorMessage(failure));
+      return false;
+    }
+  }
+
   function generate() {
     if (!source || operationLock.current) return;
     const parameters = parseParameters(width, height, method);
@@ -172,12 +206,8 @@ export default function App() {
       async () => {
         setStatus('Формирование схемы…');
         const info = await api.generate(source.info.id, parameters);
-        // The old preview was replaced by the server. Clear it before fetching
-        // the new raster so a failed preview request cannot leave a stale link.
-        setPattern(null);
-        const preview = await api.preview(info);
-        setPattern({ info, preview });
-        setStatus(info.saved ? info.message : 'Схема готова к предпросмотру.');
+        setPattern({ info, preview: null });
+        if (await showPreview(info) && info.save_pending) await saveToHistory(info);
       },
       (failure) => {
         if (recoverWorkspace(failure)) return;
@@ -203,7 +233,11 @@ export default function App() {
     if (!pattern || operationLock.current) return;
     pendingExport.current = null;
     if (!user) openAuth('download');
-    else setExportOpen(true);
+    else if (!pattern.info.saved) {
+      void run('save', async () => {
+        if (await saveToHistory(pattern.info)) setExportOpen(true);
+      });
+    } else setExportOpen(true);
   }
 
   function confirmExport(options: ExportOptions) {
@@ -234,7 +268,8 @@ export default function App() {
     void run(
       'authenticate',
       async () => {
-        const response = await api.authenticate(mode, login, password);
+        const response = await api.authenticate(mode, login, password,
+          intent === 'download' ? pattern?.info.id : undefined);
         authenticated = true;
         setUser(response.user);
         setAuth(null);
@@ -249,8 +284,16 @@ export default function App() {
         if (intent === 'history') {
           navigate('history');
         } else if (intent === 'download' && pattern && !response.workspace_reset) {
-          // A guest sees the login first. Only resume a confirmed export if
-          // the server session expired during an authorized download.
+          if (response.saved_pattern_id !== pattern.info.id) {
+            updatePattern(pattern.info.id, { saveFailed: true });
+            setError(response.save_error ?? 'Не удалось сохранить схему в истории.');
+            return;
+          }
+          updatePattern(pattern.info.id, {
+            info: { ...pattern.info, saved: true, save_pending: false },
+            saveFailed: false,
+          });
+          setStatus('Изображение и схема сохранены в истории.');
           if (pendingExport.current) await saveCurrent(pattern, pendingExport.current);
           else setExportOpen(true);
         } else if (intent === 'download' && response.workspace_reset) {
@@ -345,6 +388,8 @@ export default function App() {
             onUpload={upload}
             onGenerate={generate}
             onDownload={download}
+            onRetryPreview={() => pattern && void run('preview', async () => { await showPreview(pattern.info); })}
+            onRetrySave={() => pattern && void run('save', async () => { await saveToHistory(pattern.info); })}
             onRetry={initialize}
           />
         )}

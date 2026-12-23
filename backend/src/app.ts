@@ -26,6 +26,15 @@ function cookie(req: Request, name: string): string | undefined {
   return value && /^[0-9a-f]{64}$/.test(value) ? value : undefined;
 }
 const cookieOptions = { httpOnly: true, secure: true, sameSite: 'strict' as const, path: '/' };
+
+// A tab identifies its own HttpOnly cookie. The public id alone grants no access.
+function workspaceCookie(req: Request): string {
+  const id = req.get('X-Workspace-Id');
+  if (id === undefined) return WORKSPACE_COOKIE;
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))
+    throw new ApiError(400, 'INVALID_WORKSPACE', 'Некорректный идентификатор сеанса страницы.');
+  return `${WORKSPACE_COOKIE}_${id}`;
+}
 function requiredUser(user: User | null): User {
   if (!user)
     throw new ApiError(
@@ -96,7 +105,7 @@ export async function createApp(pool: Pool, dataDirectory: string) {
     return auth.current(cookie(req, AUTH_COOKIE));
   }
   function workspaceToken(req: Request): string | undefined {
-    return cookie(req, WORKSPACE_COOKIE);
+    return cookie(req, workspaceCookie(req));
   }
 
   app.get('/api/health', async (_req, res) => {
@@ -107,26 +116,40 @@ export async function createApp(pool: Pool, dataDirectory: string) {
     res.json({ user: await actor(req) });
   });
   async function authenticate(req: Request, res: Response, action: 'register' | 'login') {
+    const token = workspaceToken(req);
     const result = await auth[action](req.body, cookie(req, AUTH_COOKIE));
     let workspace_reset = false;
-    const token = workspaceToken(req);
-    if (token) {
+    if (token || req.get('X-Workspace-Id')) {
       try {
         workspaces.get(token, result.user.id);
       } catch (error) {
         if (error instanceof ApiError) {
           await workspaces.invalidate(token);
-          res.clearCookie(WORKSPACE_COOKIE, cookieOptions);
+          res.clearCookie(workspaceCookie(req), cookieOptions);
           workspace_reset = true;
         } else throw error;
       }
     }
     res.cookie(AUTH_COOKIE, result.token, { ...cookieOptions, maxAge: SESSION_SECONDS * 1000 });
+    // ACCF_010: the login was triggered by the guest's download request.
+    // A storage failure must not turn a completed registration into a failed one.
+    const requested = req.body.download_pattern_id;
+    let saved_pattern_id: string | undefined;
+    let save_error: string | undefined;
+    if (!workspace_reset && typeof requested === 'string') {
+      try {
+        saved_pattern_id = (await persistCurrent(req, result.user.id, requested)).id;
+      } catch (error) {
+        save_error = error instanceof ApiError ? error.message : 'Не удалось сохранить схему в истории.';
+      }
+    }
     res
       .status(action === 'register' ? 201 : 200)
       .json({
         user: result.user,
         workspace_reset,
+        saved_pattern_id,
+        save_error,
         message: action === 'register' ? 'Учётная запись создана.' : 'Вход выполнен.',
       });
   }
@@ -135,15 +158,24 @@ export async function createApp(pool: Pool, dataDirectory: string) {
   app.post('/api/auth/logout', async (req, res) => {
     await auth.logout(cookie(req, AUTH_COOKIE));
     await workspaces.invalidate(workspaceToken(req));
-    res.clearCookie(AUTH_COOKIE, cookieOptions).clearCookie(WORKSPACE_COOKIE, cookieOptions);
+    res.clearCookie(AUTH_COOKIE, cookieOptions).clearCookie(workspaceCookie(req), cookieOptions);
     res.json({ message: 'Вы вышли из учётной записи.' });
   });
 
-  // A fresh page creates a new workspace and revokes the previous temporary result.
+  // Legacy API clients continue to use a single cookie. A new browser tab
+  // never invalidates another tab, even when both open at the same time.
   app.post('/api/workspace', async (req, res) => {
     const user = await actor(req);
-    const { token, id } = await workspaces.open(workspaceToken(req), user?.id ?? null);
-    res.cookie(WORKSPACE_COOKIE, token, cookieOptions).status(201).json({ id });
+    const scoped = req.body?.scope === 'page';
+    const previous = scoped && !req.get('X-Workspace-Id') ? undefined : workspaceToken(req);
+    const { token, id } = await workspaces.open(previous, user?.id ?? null);
+    if (previous && scoped) res.clearCookie(workspaceCookie(req), cookieOptions);
+    const name = scoped ? `${WORKSPACE_COOKIE}_${id}` : WORKSPACE_COOKIE;
+    res.cookie(name, token, cookieOptions).status(201).json({ id });
+  });
+  app.delete('/api/workspace', async (req, res) => {
+    await workspaces.invalidate(workspaceToken(req));
+    res.clearCookie(workspaceCookie(req), cookieOptions).sendStatus(204);
   });
 
   app.post('/api/images', upload.single('image'), async (req, res) => {
@@ -189,17 +221,25 @@ export async function createApp(pool: Pool, dataDirectory: string) {
         previewKey: `${workspace.directory}/${id}-preview.png`,
         saved: false,
       };
+      const previewFirst = !!user && req.body.preview_first === true;
       try {
         await workspaces.files.write(pattern.key, png);
         await workspaces.files.write(pattern.previewKey, preview);
-        if (user) await history.persist(user.id, workspace, source, pattern, workspaces);
+        // Clients without an interactive preview still receive a synchronous save.
+        if (user && !previewFirst) await history.persist(user.id, workspace, source, pattern, workspaces);
         await workspaces.replacePattern(workspace, pattern);
+        if (user && previewFirst) {
+          workspace.owner = user.id;
+          workspaces.scheduleSave(workspace, () =>
+            history.persist(user.id, workspace, source, pattern, workspaces),
+          );
+        }
       } catch (error) {
         if (workspace.pattern?.id !== pattern.id)
           await workspaces.removePattern(pattern).catch(() => undefined);
         throw error;
       }
-      res.status(201).json(patternResponse(pattern));
+      res.status(201).json({ ...patternResponse(pattern), save_pending: previewFirst });
     });
   });
   app.get('/api/patterns/:id/preview', async (req, res) => {
@@ -207,7 +247,27 @@ export async function createApp(pool: Pool, dataDirectory: string) {
     await workspaces.run(workspaceToken(req), user?.id ?? null, async (workspace) => {
       const pattern = currentPattern(workspace, req.params.id);
       res.type('png').send(await workspaces.files.read(pattern.previewKey));
+    }, 'preview');
+  });
+
+  async function persistCurrent(req: Request, userId: string, id: string) {
+    return workspaces.run(workspaceToken(req), userId, async (workspace) => {
+      const pattern = currentPattern(workspace, id);
+      const source = workspace.image;
+      if (!source || source.id !== pattern.imageId)
+        throw new ApiError(404, 'NOT_FOUND', 'Исходное изображение не найдено.');
+      if (!pattern.saved) {
+        workspace.owner = userId;
+        await history.persist(userId, workspace, source, pattern, workspaces);
+      }
+      return pattern;
     });
+  }
+
+  app.post('/api/patterns/:id/save', async (req, res) => {
+    const user = requiredUser(await actor(req));
+    const pattern = await persistCurrent(req, user.id, req.params.id);
+    res.json(patternResponse(pattern));
   });
 
   // Full download: authorization and ownership are always checked on the server.
@@ -227,14 +287,8 @@ export async function createApp(pool: Pool, dataDirectory: string) {
     } catch (error) {
       if (!(error instanceof ApiError) || error.status !== 404) throw error;
     }
-    await workspaces.run(workspaceToken(req), user.id, async (workspace) => {
-      const pattern = currentPattern(workspace, req.params.id);
-      const source = workspace.image;
-      if (!source || source.id !== pattern.imageId)
-        throw new ApiError(404, 'NOT_FOUND', 'Исходное изображение не найдено.');
-      await history.persist(user.id, workspace, source, pattern, workspaces);
-      await savedDownload(user.id, pattern.id, res);
-    });
+    const pattern = await persistCurrent(req, user.id, req.params.id);
+    await savedDownload(user.id, pattern.id, res);
   });
 
   app.get('/api/history', async (req, res) => {
@@ -264,7 +318,7 @@ export async function createApp(pool: Pool, dataDirectory: string) {
   });
 
   app.get('/', async (req, res) => {
-    await workspaces.invalidate(workspaceToken(req));
+    await workspaces.invalidate(cookie(req, WORKSPACE_COOKIE));
     res.clearCookie(WORKSPACE_COOKIE, cookieOptions);
     res.sendFile(resolve('dist/frontend/index.html'));
   });

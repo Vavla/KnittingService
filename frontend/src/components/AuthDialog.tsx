@@ -27,10 +27,10 @@ export function AuthDialog({ state, busy, error, onMode, onClose, onSubmit }: Au
     return () => node.close();
   }, []);
 
-  const description = register
-    ? 'Создайте аккаунт для скачивания и истории схем.'
-    : state.intent === 'download'
-      ? 'Войдите, чтобы скачать и сохранить схему.'
+  const description = state.intent === 'download'
+    ? 'Чтобы скачать и сохранить схему, войдите или зарегистрируйтесь. После входа изображение и схема сразу появятся в истории.'
+    : register
+      ? 'Создайте аккаунт для скачивания и истории схем.'
       : state.intent === 'history'
         ? 'Войдите, чтобы просматривать сохранённые схемы.'
         : 'Войдите в свою учётную запись.';

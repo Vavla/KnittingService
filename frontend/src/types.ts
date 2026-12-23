@@ -35,6 +35,7 @@ export interface PatternInfo extends ChartInfo {
   legendHeight: number;
   algorithmVersion: string;
   saved: boolean;
+  save_pending?: boolean;
   preview_url: string;
   download_url: string;
   message: string;
@@ -61,7 +62,8 @@ export interface SourceImage {
 
 export interface GeneratedPattern {
   info: PatternInfo;
-  preview: Blob;
+  preview: Blob | null;
+  saveFailed?: boolean;
 }
 
 export type Route = 'constructor' | 'history';

@@ -30,6 +30,7 @@ export interface Workspace {
   active: boolean;
   busy: boolean;
   touched: number;
+  pendingSave?: () => Promise<void>;
 }
 
 export class Workspaces {
@@ -86,17 +87,35 @@ export class Workspaces {
     token: string | undefined,
     owner: string | null,
     operation: (workspace: Workspace) => Promise<T>,
+    mode: 'preview' | 'update' = 'update',
   ): Promise<T> {
     const workspace = this.get(token, owner);
     if (workspace.busy)
       throw new ApiError(409, 'WORKSPACE_BUSY', 'Дождитесь завершения предыдущей операции.');
     workspace.busy = true;
     try {
+      if (mode === 'update' && workspace.pendingSave) await workspace.pendingSave();
+      this.assertActive(workspace);
       return await operation(workspace);
     } finally {
       workspace.busy = false;
       if (!workspace.active) await this.removeDirectory(workspace);
     }
+  }
+  // The UI acknowledges the preview before persisting. A dropped connection
+  // or a navigation must not silently lose an authenticated user's chart.
+  scheduleSave(workspace: Workspace, save: () => Promise<void>): void {
+    let result: Promise<void> | undefined;
+    const begin = () => {
+      clearTimeout(timer);
+      result ??= save().finally(() => { workspace.pendingSave = undefined; });
+      return result;
+    };
+    const timer = setTimeout(() => {
+      void begin().catch((error) => console.error('Ошибка автосохранения схемы:', error));
+    }, 10_000);
+    timer.unref();
+    workspace.pendingSave = begin;
   }
   assertActive(workspace: Workspace): void {
     if (!workspace.active)
@@ -109,6 +128,9 @@ export class Workspaces {
     const workspace = token ? this.entries.get(token) : undefined;
     if (!workspace || !token) return;
     this.entries.delete(token);
+    if (workspace.pendingSave) {
+      await workspace.pendingSave().catch((error) => console.error('Ошибка автосохранения схемы:', error));
+    }
     workspace.active = false;
     if (!workspace.busy) await this.removeDirectory(workspace);
   }
