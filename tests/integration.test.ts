@@ -247,15 +247,15 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     const generated = await guest.generate(sourceId, 'filet', 11, 13);
     expect(generated.status).toBe(201);
     expect(generated.json().saved).toBe(true);
-    expect(generated.json().algorithmVersion).toBe('4');
+    expect(generated.json().algorithmVersion).toBe('5');
     secondId = generated.json().id;
     const list = (await guest.get('/api/history')).json().items;
     expect(list).toHaveLength(2);
     expect(new Set(list.map((row: any) => row.image_id)).size).toBe(1);
     expect(list.find((row: any) => row.id === secondId)).toMatchObject({
-      algorithm_version: '4', method_knitting: 'filet', legend_height: 40,
+      algorithm_version: '5', method_knitting: 'filet', legend_height: 40,
     });
-    expect(list.find((row: any) => row.id === patternId).algorithm_version).toBe('3');
+    expect(list.find((row: any) => row.id === patternId).algorithm_version).toBe('5');
     expect((await guest.get(`/api/history/${patternId}/download`)).body.equals(downloaded)).toBe(
       true,
     );
@@ -330,7 +330,7 @@ describe.skipIf(!dbUrl)('HTTPS + PostgreSQL: пользовательские с
     expect(uploaded.status).toBe(201);
     const colored = await guest.generate(uploaded.json().id, 'intarsia', 10, 100);
     expect(colored.status).toBe(201);
-    expect(colored.json().algorithmVersion).toBe('3');
+    expect(colored.json().algorithmVersion).toBe('5');
     expect(colored.json().legend.length).toBeLessThanOrEqual(32);
     expect(colored.json().legendHeight).toBeLessThanOrEqual(600);
     expect(colored.json().saved).toBe(true);

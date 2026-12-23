@@ -46,7 +46,9 @@ describe('Отображение координат и легенды', () => {
   it('подбирает пропорции разных изображений в пределах размера схемы', () => {
     expect(photoDimensions(1920, 1080)).toEqual({ width: 160, height: 90 });
     expect(photoDimensions(900, 1200)).toEqual({ width: 120, height: 160 });
-    expect(photoDimensions(10, 2500)).toEqual({ width: 10, height: 160 });
+    expect(photoDimensions(10, 2500)).toEqual({ width: 10, height: 2500 });
+    expect(photoDimensions(10_000, 100)).toEqual({ width: 1000, height: 10 });
+    expect(photoDimensions(10_000, 10)).toEqual({ width: 2500, height: 10 });
     expect(photoDimensions(25, 30)).toEqual({ width: 25, height: 30 });
   });
   it('нумерует координаты в пределах исходной сетки и не перегружает оси', () => {

@@ -16,7 +16,6 @@ export interface SourceImage extends ImageInfo {
 export interface Pattern extends Parameters, Omit<PatternResult, 'png' | 'preview'> {
   id: string;
   imageId: string;
-  filename: string;
   key: string;
   previewKey: string;
   saved: boolean;

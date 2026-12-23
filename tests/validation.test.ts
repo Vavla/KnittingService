@@ -77,6 +77,16 @@ describe('INIMAGE_001–INIMAGE_005, OUTIMAGE_010', () => {
       decodeImage(png.subarray(0, Math.floor(png.length / 2)), 'test.png'),
     ).rejects.toMatchObject({ code: 'INIMAGE_005' });
   });
+  it('отклоняет PNG без IEND или с нарушенной контрольной суммой даже при целых пикселях', async () => {
+    const bytes = await sharp({ create: { width: 10, height: 10, channels: 3, background: '#123' } })
+      .png().toBuffer();
+    for (const count of [1, 12]) {
+      await expect(decodeImage(bytes.subarray(0, -count), 'Кот.png'))
+        .rejects.toMatchObject({ code: 'INIMAGE_005' });
+    }
+    bytes[bytes.length - 1] ^= 1;
+    await expect(decodeImage(bytes, 'Кот.png')).rejects.toMatchObject({ code: 'INIMAGE_005' });
+  });
   it('отклоняет пустой файл и файл ровно 20 000 000 байт', async () => {
     for (const bytes of [Buffer.alloc(0), Buffer.alloc(MAX_INPUT_BYTES)])
       await expect(decodeImage(bytes, 'test.png')).rejects.toMatchObject({ code: 'INIMAGE_002' });

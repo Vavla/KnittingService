@@ -1,8 +1,11 @@
 import sharp from 'sharp';
+import { crc32 } from 'node:zlib';
 import { ApiError, invalid } from '../errors.js';
 
 export const MAX_INPUT_BYTES = 20_000_000;
 export const MAX_OUTPUT_BYTES = 35_000_000;
+// Bound the uncompressed RGB buffer separately from the input file size.
+const DECODE_PIXEL_BUDGET = 320_000_000;
 export const MIN_CELLS = 10;
 export const MAX_CELLS = 2500;
 export type KnittingMethod = 'intarsia' | 'filet';
@@ -73,6 +76,19 @@ export function validateParameters(body: unknown): Parameters {
   return { res_width, res_height, method_knitting };
 }
 
+// Some decoders return the complete raster even if the last chunk was lost.
+function completePng(bytes: Buffer): boolean {
+  for (let offset = 8; offset + 12 <= bytes.length;) {
+    const length = bytes.readUInt32BE(offset);
+    const end = offset + 8 + length;
+    if (end + 4 > bytes.length ||
+        crc32(bytes.subarray(offset + 4, end)) !== bytes.readUInt32BE(end)) return false;
+    if (bytes.readUInt32BE(offset + 4) === 0x49454e44) return length === 0; // IEND
+    offset = end + 4;
+  }
+  return false;
+}
+
 export async function decodeImage(
   bytes: Buffer,
   filename: string,
@@ -86,11 +102,14 @@ export async function decodeImage(
     );
   }
   try {
-    const image = sharp(bytes, { failOn: 'warning' });
+    const image = sharp(bytes, { failOn: 'warning', limitInputPixels: DECODE_PIXEL_BUDGET });
     const metadata = await image.metadata();
     const format = extension === 'png' ? 'png' : 'jpeg';
     if (metadata.format !== format) {
       invalid('INIMAGE_005', 'Содержимое файла должно соответствовать расширению JPEG или PNG.');
+    }
+    if (format === 'png' && !completePng(bytes)) {
+      invalid('INIMAGE_005', 'Файл PNG повреждён или загружен не полностью.');
     }
     if ((metadata.width ?? 0) < 10 || (metadata.height ?? 0) < 10) {
       invalid(
@@ -117,7 +136,7 @@ export async function decodeImage(
       throw new ApiError(
         422,
         'IMAGE_RESOURCES',
-        'Разрешение изображения превышает технический предел декодера. Уменьшите исходное изображение.',
+        'Для обработки доступно до 320 миллионов пикселей. Уменьшите разрешение исходного изображения.',
       );
     }
     invalid(

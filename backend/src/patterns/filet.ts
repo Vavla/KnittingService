@@ -151,8 +151,9 @@ function connectedBlack(mask: Uint8Array, i: number, width: number) {
 
 export function renderFilet(tones: Float32Array, grid: Grid, pixels: Buffer) {
   const { columns: width, rows: height } = grid;
-  const left = Math.ceil(grid.imageX / grid.xBounds[1]);
-  const top = Math.ceil(grid.imageY / grid.yBounds[1]);
+  const bound = grid.hasInterior ? Math.ceil : Math.floor;
+  const left = bound(grid.imageX / grid.xBounds[1]);
+  const top = bound(grid.imageY / grid.yBounds[1]);
   const box = { left, top, right: width - left, bottom: height - top };
   const { threshold, separation, mean } = measure(tones, width, box);
   // Do not turn compression noise on a flat background into a pattern.

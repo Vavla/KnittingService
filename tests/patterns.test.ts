@@ -1,3 +1,4 @@
+import { verifyResult } from '../backend/src/patterns/verify.js';
 import { describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import { buildGrid, colorGrid } from '../backend/src/patterns/grid.js';
@@ -182,7 +183,25 @@ describe('Филейное вязание — контуры, освещение
     expect(pixel(result.pixels, 10, 0, 2)).toBe(0); // Половина клетки, Y = 127,5.
     expect(pixel(result.pixels, 10, 0, 7)).toBe(0);
     expect(pixel(result.pixels, 10, 0, 8)).toBe(white);
-    expect(filet(raster(2500, 10, () => 0), 10, 10).colors).toEqual([white]);
+    expect(filet(raster(2500, 10, () => 0), 10, 10).colors).toEqual([0, white]);
+  });
+
+  it.each(['intarsia', 'filet'] as const)('не теряет тонкое изображение и не закрашивает поля (%s)', (method) => {
+    for (const vertical of [true, false]) {
+      for (const size of [10, 11]) {
+        const source = raster(vertical ? 10 : 1000, vertical ? 1000 : 10,
+          (x, y) => (vertical ? y : x) < 500 ? 0 : white);
+        const g = buildGrid(source, { res_width: size, res_height: size, method_knitting: method });
+        const result = colorGrid(source, g, method);
+        expect(g.hasInterior).toBe(false);
+        expect(result.colors).toEqual([0, white]);
+        const center = Math.floor(size / 2);
+        expect(pixel(result.pixels, size, vertical ? center : 0, vertical ? 0 : center)).toBe(0);
+        expect(pixel(result.pixels, size, vertical ? center : size - 1, vertical ? size - 1 : center)).toBe(white);
+        expect(pixel(result.pixels, size, 0, 0)).toBe(white);
+        expect(pixel(result.pixels, size, size - 1, size - 1)).toBe(white);
+      }
+    }
   });
 
   it('выделяет полупрозрачный штрих, полностью прозрачные области остаются белыми', async () => {
@@ -203,7 +222,7 @@ describe('Филейное вязание — контуры, освещение
     const a = await generatePattern(bytes, 'tones.png', parameters);
     const b = await generatePattern(bytes, 'tones.png', parameters);
     expect(a).toMatchObject({
-      algorithmVersion: '4', width: 63, height: 91, legendHeight: 40,
+      algorithmVersion: '5', width: 63, height: 91, legendHeight: 40,
       legend: ['#000000', '#FFFFFF'],
     });
     const cells = await sharp(a.preview).raw().toBuffer();
@@ -292,7 +311,7 @@ describe('Адаптивная палитра интарсии', () => {
     const input = raster(10, 100, (x, y) => (x * 25 << 16) | (y * 2 << 8) | ((x * 17 + y * 3) % 256));
     const bytes = await png(input);
     const result = await generatePattern(bytes, 'tones.png', { ...params, res_height: 100 });
-    expect(result.algorithmVersion).toBe('3');
+    expect(result.algorithmVersion).toBe('5');
     expect(result.legend.length).toBeLessThanOrEqual(MAX_INTARSIA_COLORS);
     expect(result.legend.length).toBeGreaterThan(2);
     expect(result.legendHeight).toBeGreaterThanOrEqual(40);
@@ -371,4 +390,28 @@ describe('OUTIMAGE_001–OUTIMAGE_011, NF_007', () => {
     expect(result).toMatchObject({ width: 2500, height: 2540, legend: ['#123456'] });
     expect(result.size).toBeLessThan(35_000_000);
   }, 30_000);
+});
+
+describe('IMGF_016 — проверка готового PNG и предпросмотра', () => {
+  it('обнаруживает неверное имя, палитру, геометрию, подмену легенды и предпросмотра', async () => {
+    const input = raster(10, 10, (x) => x < 5 ? 0xfa135e : 0);
+    const result = await generatePattern(await png(input), 'Нить.png', params);
+    const grid = buildGrid(input, params);
+    const check = (change: Partial<typeof result>) =>
+      verifyResult({ ...result, ...change }, 'Нить.png', input, params, grid, input.pixels);
+    const damaged = await sharp(result.png).raw().toBuffer();
+    damaged[damaged.length - 1] ^= 1;
+    const fake = await png({ width: result.width, height: result.height, pixels: damaged });
+    for (const change of [
+      { filename: 'abc.png' }, { legend: ['#000000'] }, { width: 11 }, { preview: result.png },
+      { png: fake, size: fake.length }, { preview: Buffer.from('broken') },
+    ]) await expect(check(change)).rejects.toMatchObject({ code: 'OUTIMAGE_004' });
+    await expect(check({ png: Buffer.alloc(0) })).rejects.toMatchObject({ code: 'OUTIMAGE_002' });
+    const mono = { ...params, method_knitting: 'filet' } as const;
+    await expect(verifyResult(result, 'Нить.png', input, mono, grid, input.pixels))
+      .rejects.toMatchObject({ code: 'OUTIMAGE_004' });
+    const other = raster(10, 10, () => 0x123456);
+    await expect(verifyResult(result, 'Нить.png', other, params, grid, input.pixels))
+      .rejects.toMatchObject({ code: 'OUTIMAGE_004' });
+  });
 });

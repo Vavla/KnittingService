@@ -354,7 +354,7 @@ try {
   assert.deepEqual([filetInfo.width, filetInfo.height], [768, 900]);
   const saved = (await (await context.request.get(url + '/api/history')).json()).items;
   const filet = saved.find((row) => row.method_knitting === 'filet');
-  assert.equal(filet.algorithm_version, '4');
+  assert.equal(filet.algorithm_version, '5');
   assert.equal(filet.legend_height, 40);
   const fileUrl = url + '/api/history/' + filet.id;
   const original = await (await context.request.get(fileUrl + '/download')).body();

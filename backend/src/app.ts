@@ -7,9 +7,7 @@ import { ApiError } from './errors.js';
 import { AuthService, AUTH_COOKIE, SESSION_SECONDS, type User } from './auth/service.js';
 import {
   correctFilename,
-  decodeImage,
   MAX_INPUT_BYTES,
-  outputFilename,
   validateParameters,
 } from './images/validation.js';
 import { PatternService } from './patterns/service.js';
@@ -185,7 +183,7 @@ export async function createApp(pool: Pool, dataDirectory: string) {
       throw new ApiError(400, 'INIMAGE_001', 'Выберите исходное изображение JPEG или PNG.');
     const filename = correctFilename(file.originalname);
     await workspaces.run(workspaceToken(req), user?.id ?? null, async (workspace) => {
-      const { info } = await decodeImage(file.buffer, filename);
+      const info = await patterns.inspect(file.buffer, filename);
       workspaces.assertActive(workspace);
       const id = randomUUID();
       const key = `${workspace.directory}/${id}.${info.extension}`;
@@ -216,7 +214,6 @@ export async function createApp(pool: Pool, dataDirectory: string) {
         ...metadata,
         id,
         imageId: source.id,
-        filename: outputFilename(source.filename),
         key: `${workspace.directory}/${id}.png`,
         previewKey: `${workspace.directory}/${id}-preview.png`,
         saved: false,

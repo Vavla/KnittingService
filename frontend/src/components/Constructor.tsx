@@ -55,6 +55,10 @@ export function Constructor({
   const disabled = !ready || busy;
   const parametersDisabled = disabled || !source;
   const suggestion = source && photoDimensions(source.info.width, source.info.height);
+  const veryThin = source && Math.min(
+    Number(width) * source.info.height / source.info.width,
+    Number(height) * source.info.width / source.info.height,
+  ) < 1;
   const modified = pattern && (pattern.info.res_width !== Number(width) ||
     pattern.info.res_height !== Number(height) || pattern.info.method_knitting !== method);
 
@@ -181,6 +185,12 @@ export function Constructor({
               </label>
             </div>
             <p className="field-hint">От 10 до 2500 клеток</p>
+            {veryThin && Number(width) >= MIN_CELLS && Number(height) >= MIN_CELLS && (
+              <p className="stale-preview" role="status">
+                После вписывания узкая сторона займёт меньше клетки. Для сохранения деталей
+                увеличьте {source.info.width > source.info.height ? 'ширину' : 'высоту'} схемы.
+              </p>
+            )}
             {suggestion && (
               <button type="button" className="photo-size" id="photo-size"
                 disabled={parametersDisabled || (Number(width) === suggestion.width && Number(height) === suggestion.height)}

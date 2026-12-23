@@ -1,12 +1,17 @@
 import { parentPort } from 'node:worker_threads';
 import { generatePattern } from './generate.js';
 import { ApiError } from '../errors.js';
-import type { Parameters } from '../images/validation.js';
+import { decodeImage, type Parameters } from '../images/validation.js';
 
 parentPort?.once(
   'message',
-  async (message: { bytes: Uint8Array; filename: string; parameters: Parameters }) => {
+  async (message: { bytes: Uint8Array; filename: string; parameters?: Parameters }) => {
     try {
+      if (!message.parameters) {
+        const { info } = await decodeImage(Buffer.from(message.bytes), message.filename);
+        parentPort?.postMessage({ info });
+        return;
+      }
       const result = await generatePattern(
         Buffer.from(message.bytes),
         message.filename,

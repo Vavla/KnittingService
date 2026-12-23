@@ -55,7 +55,9 @@ export function fitZoom(width: number, height: number, availableWidth: number, a
 }
 
 export function photoDimensions(width: number, height: number) {
-  const scale = Math.min(1, 160 / Math.max(width, height));
+  const longest = Math.max(width, height);
+  const shortest = Math.min(width, height);
+  const scale = Math.min(1, MAX_CELLS / longest, Math.max(160 / longest, MIN_CELLS / shortest));
   return {
     width: Math.max(MIN_CELLS, Math.round(width * scale)),
     height: Math.max(MIN_CELLS, Math.round(height * scale)),
