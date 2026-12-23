@@ -39,6 +39,10 @@ try {
     acceptDownloads: true,
     viewport: { width: 1440, height: 1000 },
   });
+  // Exercise ordinary browser downloads first, then inject the OS picker boundary.
+  await context.addInitScript(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true });
+  });
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
@@ -183,7 +187,11 @@ try {
   await second.close();
   await page.bringToFront();
   await page.locator('#width').fill('37');
+  const unavailable = (route) => route.fulfill({ status: 503, json: { message: 'Временный сбой.' } });
+  await page.route('**/api/patterns/*/preview', unavailable, { times: 1 });
   await page.locator('#generate').click();
+  await waitText('Не удалось загрузить предпросмотр схемы.');
+  await page.getByRole('button', { name: 'Повторить загрузку' }).click();
   await visiblePattern(37, 40);
   await page.locator('#width').fill('36');
   await page.locator('#generate').click();
@@ -211,7 +219,9 @@ try {
   await modal.waitFor({ state: 'hidden' });
   assert.equal((await (await context.request.get(url + '/api/history')).json()).items.length, 1);
   await page.locator('#download').click();
-  assert.equal(await page.locator('#export-format').inputValue(), 'grid');
+  assert.equal(await page.locator('#export-format').inputValue(), 'original');
+  assert.equal(await page.locator('#export-dimensions').textContent(), '36 × 88 px');
+  await page.locator('#export-format').selectOption('grid');
   await page.locator('#export-cell-size').fill('129');
   assert.equal(await page.locator('#confirm-export').isEnabled(), false);
   await page.locator('#export-cell-size').fill('12');
@@ -265,8 +275,13 @@ try {
     ),
   );
   await screenshot('05-history.png');
+  await page.route('**/api/history/*/preview', unavailable, { times: 1 });
+  await page.route('**/api/history/*/original', unavailable, { times: 1 });
   await historyPanel.getByRole('button', { name: 'Просмотреть' }).click();
   await page.locator('#history-detail').waitFor();
+  await waitText('Не удалось загрузить схему.');
+  await page.locator('.detail-preview .image-retry button').click();
+  await page.locator('.detail-original .image-retry button').click();
   await page.waitForFunction(
     () =>
       document.querySelector('#history-original')?.naturalWidth === 360 &&
@@ -281,6 +296,7 @@ try {
   assert.equal(again.suggestedFilename(), 'Тюльпан_схема.png');
   assert.deepEqual(await readFile(await again.path()), downloaded);
   await page.locator('#history-download').click();
+  await page.locator('#export-format').selectOption('grid');
   await page.locator('#export-cell-size').fill('20');
   const enlargedDimensions = (await page.locator('#export-dimensions').textContent()).match(/(\d+) × (\d+)/).slice(1).map(Number);
   const enlargedEvent = page.waitForEvent('download');
@@ -288,6 +304,45 @@ try {
   const enlargedImage = await sharp(await readFile(await (await enlargedEvent).path())).metadata();
   assert.deepEqual([enlargedImage.width, enlargedImage.height], enlargedDimensions);
   assert.ok(enlargedImage.width > gridMetadata.width);
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', {
+      configurable: true,
+      value: async ({ suggestedName }) => {
+        if (!navigator.userActivation.isActive) throw new Error('No user activation');
+        if (!window.testMode) throw new DOMException('Cancel', 'AbortError');
+        window.fileName = suggestedName;
+        return { createWritable: async () => ({
+          write: async (blob) => {
+            if (window.testMode === 'error') throw new Error('Disk full');
+            window.resultBytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
+          },
+          close: async () => { window.closedFile = true; },
+          abort: async () => { window.abortedFile = true; },
+        }) };
+      },
+    });
+  });
+  const nativeSave = async () => {
+    await page.locator('#history-download').click();
+    assert.equal(await page.locator('#choose-folder').isChecked(), true);
+    await page.locator('#confirm-export').click();
+  };
+  await nativeSave();
+  await waitText('Сохранение отменено.');
+  assert.equal(await page.evaluate(() => window.fileName), undefined);
+  await page.evaluate(() => { window.testMode = 'error'; });
+  await nativeSave();
+  await page.getByText(/Не удалось записать PNG/).waitFor();
+  assert.equal(await page.evaluate(() => window.abortedFile && !window.closedFile), true);
+  await page.evaluate(() => { window.testMode = 'save'; });
+  await nativeSave();
+  await waitText('Файл PNG сохранён.');
+  assert.equal(await page.evaluate(() => window.fileName), 'Тюльпан_схема.png');
+  assert.equal(await page.evaluate(() => window.closedFile), true);
+  assert.deepEqual(Buffer.from(await page.evaluate(() => window.resultBytes)), downloaded);
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true });
+  });
   await page.getByRole('button', { name: 'К истории' }).click();
   assert.equal(await historyPanel.locator('.history-item').count(), 1);
   await historyPanel.getByRole('button', { name: 'Скачать PNG' }).first().click();
@@ -327,8 +382,19 @@ try {
   await page.locator('#width').fill('10');
   await page.locator('#height').fill('10');
   await page.locator('#technique').selectOption('filet');
+  const stages = [];
+  await page.route('**/api/patterns/*/preview', (route) => {
+    stages.push('preview');
+    return route.continue();
+  }, { times: 1 });
+  await page.route('**/api/patterns/*/save', (route) => {
+    stages.push('save');
+    return unavailable(route);
+  }, { times: 1 });
   await page.locator('#generate').click();
   await visiblePattern(10, 10);
+  await page.getByRole('button', { name: 'Повторить сохранение' }).click();
+  assert.deepEqual(stages, ['preview', 'save']);
   await waitText('Схема сформирована и сохранена в истории.');
   const visibleCells = await page.locator('#pattern-preview').evaluate((image) => {
     const canvas = document.createElement('canvas');
@@ -388,8 +454,14 @@ try {
   );
   await constructorNav.click();
   assert.equal(await page.locator('#pattern-preview').count(), 0);
+  const parallelHistory = await context.newPage();
+  await parallelHistory.goto(url + '/#history');
+  await parallelHistory.locator('#history-list').waitFor();
+  await page.bringToFront();
   await page.locator('#logout').click();
   await waitText('Вы вышли из учётной записи.');
+  await parallelHistory.getByRole('heading', { name: 'Вход в аккаунт' }).waitFor();
+  assert.equal(await parallelHistory.locator('#history-list').count(), 0);
   assert.equal(await page.locator('#account-status').textContent(), 'Гость');
   assert.equal((await context.request.get(url + '/api/history')).status(), 401);
 
@@ -402,6 +474,9 @@ try {
   assert.match(await modal.locator('#auth-error').textContent(), /Неверный логин или пароль/);
   await loginForm(login, password);
   await modal.locator('#login-button').click();
+  await parallelHistory.locator('#history-list').waitFor();
+  await parallelHistory.close();
+  await page.bringToFront();
   await page.waitForFunction(
     () => document.querySelectorAll('#history-panel .history-item').length === 2,
   );
@@ -492,6 +567,30 @@ try {
     await assertNoHorizontalOverflow();
   }
   await screenshot('09-mobile-overview.png');
+  // A downscaled overview samples existing cells without introducing gray.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const size = 1024;
+  const checker = Buffer.alloc(size * size * 3);
+  for (let i = 0; i < size * size; i++) {
+    if ((Math.floor(i / size) + i) % 2) checker.writeUIntBE(0xffffff, i * 3, 3);
+  }
+  const chess = await sharp(checker, { raw: { width: size, height: size, channels: 3 } }).png().toBuffer();
+  await upload('Шахматы.png', chess);
+  await page.locator('#width').fill(String(size));
+  await page.locator('#height').fill(String(size));
+  await page.locator('#technique').selectOption('filet');
+  await page.locator('#generate').click();
+  await visiblePattern(size, size);
+  await page.locator('.zoom-hint').waitFor();
+  const box = await page.locator('#pattern-preview').boundingBox();
+  const clip = { x: Math.ceil(box.x) + 24, y: Math.ceil(box.y) + 24, width: 128, height: 128 };
+  const rendered = await sharp(await page.screenshot({ clip })).removeAlpha().raw().toBuffer();
+  const colors = new Set();
+  for (let i = 0; i < rendered.length; i += 3) colors.add(rendered.readUIntBE(i, 3));
+  assert.deepEqual([...colors].sort((a, b) => a - b), [0, 0xffffff]);
+  await page.getByRole('button', { name: 'Увеличить масштаб' }).click();
+  assert.equal(await page.locator('#zoom-value').textContent(), '1×');
+  assert.equal(await page.locator('.zoom-hint').count(), 0);
   assert.deepEqual(pageErrors, []);
   assert.ok(
     !consoleErrors.some((message) =>

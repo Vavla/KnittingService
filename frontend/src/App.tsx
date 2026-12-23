@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, errorMessage, isUnauthorized, savePng } from './api';
-import { exportPng, exportFilename, type ExportOptions } from './exportPng';
+import { api, ApiError, errorMessage, isUnauthorized } from './api';
+import type { ExportOptions } from './exportPng';
+import { savePng } from './savePng';
 import { ExportDialog } from './components/ExportDialog';
 import { AuthDialog } from './components/AuthDialog';
 import { Constructor } from './components/Constructor';
@@ -20,6 +21,8 @@ import type {
 import { parseParameters, SIZE_ERROR } from './utils';
 
 const GUEST_STATUS = 'Предпросмотр доступен без входа';
+const authChanges = typeof BroadcastChannel === 'function'
+  ? new BroadcastChannel('knitting-session') : null;
 
 function readRoute(): Route {
   return window.location.hash.split('?')[0] === '#history' ? 'history' : 'constructor';
@@ -40,8 +43,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [authError, setAuthError] = useState('');
-  const [exportOpen, setExportOpen] = useState(false);
-  const pendingExport = useRef<ExportOptions | null>(null);
+  const [exportFile, setExportFile] = useState<Blob | null>(null);
 
   const navigate = useCallback((next: Route) => {
     const hash = next === 'history' ? '#history' : '#constructor';
@@ -51,7 +53,7 @@ export default function App() {
 
   useEffect(() => {
     const update = () => {
-      if (readRoute() === 'history') setExportOpen(false);
+      if (readRoute() === 'history') setExportFile(null);
       setRoute(readRoute());
     };
     window.addEventListener('hashchange', update);
@@ -68,7 +70,7 @@ export default function App() {
   function clearWorkspace() {
     setSource(null);
     setPattern(null);
-    setExportOpen(false);
+    setExportFile(null);
     setWidth('36');
     setHeight('40');
     setMethod('intarsia');
@@ -144,6 +146,39 @@ export default function App() {
     initialize();
   }, []);
 
+  // Login cookies are shared by tabs. Only the server can confirm the account.
+  // Drop private content when its owner signs out in another tab.
+  useEffect(() => {
+    if (!ready) return;
+    let active = true;
+    async function refresh() {
+      try {
+        const session = await api.session();
+        if (!active || session.user?.id === user?.id) return;
+        if (user) {
+          window.location.reload();
+          return;
+        }
+        setUser(session.user);
+        setAuth(null);
+        setAuthError('');
+        setStatus('Вход выполнен в другой вкладке.');
+      } catch {
+        if (active && user) window.location.reload();
+      }
+    }
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) void refresh();
+    }
+    authChanges?.addEventListener('message', refresh);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      active = false;
+      authChanges?.removeEventListener('message', refresh);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, [ready, user]);
+
   const upload = (file: File) =>
     void run(
       'upload',
@@ -218,46 +253,35 @@ export default function App() {
     );
   }
 
-  async function saveCurrent(current: GeneratedPattern, options: ExportOptions) {
-    const blob = await api.download(current.info);
-    setPattern((previous) =>
-      previous?.info.id === current.info.id
-        ? { ...previous, info: { ...previous.info, saved: true } }
-        : previous,
-    );
-    savePng(await exportPng(blob, current.info, options), exportFilename(current.info.filename, options));
-    setStatus('Файл передан браузеру для сохранения. Схема доступна в истории.');
+  function downloadError(failure: unknown) {
+    if (isUnauthorized(failure)) {
+      setUser(null);
+      openAuth('download');
+    } else if (!recoverWorkspace(failure)) setError(errorMessage(failure));
+  }
+
+  async function prepareDownload(info: PatternInfo) {
+    const file = await api.download(info);
+    if (readRoute() === 'constructor') setExportFile(file);
   }
 
   function download() {
     if (!pattern || operationLock.current) return;
-    pendingExport.current = null;
-    if (!user) openAuth('download');
-    else if (!pattern.info.saved) {
-      void run('save', async () => {
-        if (await saveToHistory(pattern.info)) setExportOpen(true);
-      });
-    } else setExportOpen(true);
+    if (!user) return openAuth('download');
+    void run('download', async () => {
+      if (!pattern.info.saved && !(await saveToHistory(pattern.info))) return;
+      await prepareDownload(pattern.info);
+    }, downloadError);
   }
 
-  function confirmExport(options: ExportOptions) {
-    if (!pattern || operationLock.current) return;
-    setExportOpen(false);
-    pendingExport.current = options;
-    if (!user) {
-      openAuth('download');
-      return;
-    }
-    void run(
-      'download',
-      () => saveCurrent(pattern, options),
-      (failure) => {
-        if (isUnauthorized(failure)) {
-          setUser(null);
-          openAuth('download');
-        } else if (!recoverWorkspace(failure)) setError(errorMessage(failure));
-      },
-    );
+  function confirmExport(options: ExportOptions, chooseLocation: boolean) {
+    if (!pattern || !exportFile || operationLock.current) return;
+    setExportFile(null);
+    if (!user) return openAuth('download');
+    void run('download', async () => {
+      const message = await savePng(exportFile, pattern.info, options, chooseLocation);
+      setStatus(message + ' Схема доступна в истории.');
+    }, downloadError);
   }
 
   function authenticate(mode: AuthMode, login: string, password: string) {
@@ -271,6 +295,7 @@ export default function App() {
         const response = await api.authenticate(mode, login, password,
           intent === 'download' ? pattern?.info.id : undefined);
         authenticated = true;
+        authChanges?.postMessage('changed');
         setUser(response.user);
         setAuth(null);
         if (response.workspace_reset) {
@@ -294,8 +319,7 @@ export default function App() {
             saveFailed: false,
           });
           setStatus('Изображение и схема сохранены в истории.');
-          if (pendingExport.current) await saveCurrent(pattern, pendingExport.current);
-          else setExportOpen(true);
+          await prepareDownload(pattern.info);
         } else if (intent === 'download' && response.workspace_reset) {
           setStatus('Вход выполнен. Постройте схему в новом сеансе.');
         }
@@ -327,6 +351,7 @@ export default function App() {
   const logout = () =>
     void run('logout', async () => {
       const response = await api.logout();
+      authChanges?.postMessage('changed');
       setUser(null);
       setAuth(null);
       clearWorkspace();
@@ -394,9 +419,9 @@ export default function App() {
           />
         )}
       </main>
-      {exportOpen && pattern && user && !auth && visibleRoute === 'constructor' && (
+      {exportFile && pattern && user && !auth && visibleRoute === 'constructor' && (
         <ExportDialog chart={pattern.info} legendHeight={pattern.info.legendHeight}
-          onClose={() => setExportOpen(false)} onConfirm={confirmExport} />
+          onClose={() => setExportFile(null)} onConfirm={confirmExport} />
       )}
       {auth && (
         <AuthDialog

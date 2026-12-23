@@ -5,18 +5,20 @@ import {
   type ExportOptions,
 } from '../exportPng';
 import { Icon } from './Icon';
+import { supportsPicker } from '../savePng';
 
 interface ExportDialogProps {
   chart: ChartInfo;
   legendHeight: number;
   onClose: () => void;
-  onConfirm: (options: ExportOptions) => void;
+  onConfirm: (options: ExportOptions, chooseLocation: boolean) => void;
 }
 
 export function ExportDialog({ chart, legendHeight, onClose, onConfirm }: ExportDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const maximum = maxExportCellSize(chart);
-  const [format, setFormat] = useState<ExportOptions['format']>(maximum ? 'grid' : 'original');
+  const [format, setFormat] = useState<ExportOptions['format']>('original');
+  const [chooseLocation, setChooseLocation] = useState(supportsPicker);
   const [size, setSize] = useState(String(Math.min(16, maximum)));
   const initial = exportLayout(chart, Math.min(16, maximum));
   const [width, setWidth] = useState(String(initial.width));
@@ -52,15 +54,15 @@ export function ExportDialog({ chart, legendHeight, onClose, onConfirm }: Export
       <p className="dialog-description">{chart.res_width} × {chart.res_height} клеток. Цвета и число клеток сохранятся.</p>
       <form className="auth-form export-form" noValidate onSubmit={(event) => {
         event.preventDefault();
-        if (dimensions && !issue) onConfirm(options);
+        if (dimensions && !issue) onConfirm(options, chooseLocation);
       }}>
         <label className="field">
           <span>Вариант PNG</span>
           <select id="export-format" value={format}
             onChange={(event) => setFormat(event.target.value as ExportOptions['format'])}>
+            <option value="original">Оригинал без линий сетки</option>
             <option value="grid" disabled={!maximum}>Сетка по размеру клетки</option>
             <option value="custom">Сетка по размеру PNG</option>
-            <option value="original">Оригинал без линий сетки</option>
           </select>
         </label>
         {format === 'grid' && <>
@@ -87,7 +89,7 @@ export function ExportDialog({ chart, legendHeight, onClose, onConfirm }: Export
           <p className="field-hint">Размер включает поля и легенду. Клетки останутся квадратными.</p>
         </>}
         {format === 'original' && (
-          <p className="field-hint">Один пиксель на клетку. Под схемой размещена компактная легенда.</p>
+          <p className="field-hint">Один пиксель на клетку. Для печати с линиями и крупной легендой выберите вариант с сеткой.</p>
         )}
         <div className="export-size" aria-live="polite">
           {issue || !dimensions ? <p className="error-text" role="alert">{issue}</p> : <>
@@ -96,6 +98,13 @@ export function ExportDialog({ chart, legendHeight, onClose, onConfirm }: Export
             {format === 'custom' && <span>Размер клетки {dimensions.cellSize} × {dimensions.cellSize} px</span>}
           </>}
         </div>
+        {supportsPicker() ? (
+          <label className="choose-folder">
+            <input id="choose-folder" type="checkbox" checked={chooseLocation}
+              onChange={(event) => setChooseLocation(event.target.checked)} />
+            Выбрать папку для сохранения
+          </label>
+        ) : <p className="field-hint">Место сохранения определяется настройками браузера.</p>}
         <button id="confirm-export" className="button button-primary" type="submit" disabled={!!issue || !dimensions}>
           <Icon name="download" /> Скачать PNG
         </button>

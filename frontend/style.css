@@ -632,7 +632,32 @@ ul {
   image-rendering: crisp-edges;
   user-select: none;
 }
-.pattern-raster.overview { image-rendering: auto; }
+.zoom-hint { margin: 8px 0 0; }
+.image-retry {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  text-align: center;
+  font-size: 14px;
+}
+.history-thumbnail .image-retry { font-size: 12px; line-height: 1.25; }
+.image-retry button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  font-weight: 700;
+  color: var(--primary);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.image-retry button:hover { background: var(--paper); }
 .cell-grid {
   position: absolute;
   inset: 0;
@@ -1260,6 +1285,19 @@ body:has(.auth-dialog[open]) {
 }
 .export-form {
   margin-top: 24px;
+}
+.choose-folder {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.choose-folder input {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--primary);
 }
 .export-size {
   display: flex;

@@ -1,12 +1,28 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, errorMessage, isUnauthorized, savePng } from '../api';
+import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { api, errorMessage, isUnauthorized } from '../api';
 import type { HistoryEntry } from '../types';
 import { colorCount, historyCount, schemeDimensions, techniqueName } from '../utils';
 import { GridMark, Icon } from './Icon';
 import { PatternCanvas } from './PatternCanvas';
-import { exportPng, exportFilename, type ExportOptions } from '../exportPng';
+import type { ExportOptions } from '../exportPng';
+import { savePng } from '../savePng';
 import { ExportDialog } from './ExportDialog';
 import { Legend } from './Legend';
+
+function HistoryImage(props: ComponentProps<'img'>) {
+  const [failed, setFailed] = useState(false);
+  if (!failed) return <img {...props} onError={() => setFailed(true)} />;
+  return (
+    <div className="image-retry">
+      <span role="status">Сбой загрузки</span>
+      <button type="button" aria-label={`Повторить загрузку: ${props.alt}`}
+        onClick={() => setFailed(false)}>
+        <Icon name="refresh" size={18} />
+        {props.id && 'Повторить'}
+      </button>
+    </div>
+  );
+}
 
 interface HistoryProps {
   onUnauthorized: () => void;
@@ -16,7 +32,7 @@ interface HistoryProps {
 export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
   const [items, setItems] = useState<HistoryEntry[]>([]);
   const [selected, setSelected] = useState<HistoryEntry | null>(null);
-  const [exportEntry, setExportEntry] = useState<HistoryEntry | null>(null);
+  const [download, setDownload] = useState<{ entry: HistoryEntry; file: Blob } | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -81,16 +97,19 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
     });
   }
 
-  function download(entry: HistoryEntry, options: ExportOptions) {
-    setExportEntry(null);
+  function prepareDownload(entry: HistoryEntry) {
     void perform(async (signal) => {
-      const blob = await api.historyDownload(entry.id, signal);
-      if (signal.aborted) return;
-      const result = await exportPng(blob, entry, options);
-      if (!signal.aborted) {
-        savePng(result, exportFilename(entry.filename, options));
-        setStatus('Файл передан браузеру для сохранения.');
-      }
+      const file = await api.historyDownload(entry.id, signal);
+      if (!signal.aborted) setDownload({ entry, file });
+    });
+  }
+
+  function confirmExport(options: ExportOptions, chooseLocation: boolean) {
+    if (!download) return;
+    setDownload(null);
+    void perform(async (signal) => {
+      const message = await savePng(download.file, download.entry, options, chooseLocation, signal);
+      if (!signal.aborted) setStatus(message);
     });
   }
 
@@ -122,7 +141,7 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
               className="button button-primary"
               id="history-download"
               disabled={busy}
-              onClick={() => setExportEntry(selected)}
+              onClick={() => prepareDownload(selected)}
             >
               <Icon name="download" />
               Скачать PNG
@@ -139,7 +158,7 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
             <div className="detail-original">
               <h3>Исходное изображение</h3>
               <div className="source-box">
-                <img
+                <HistoryImage
                   id="history-original"
                   src={api.historyOriginal(selected.id)}
                   alt="Сохранённое исходное изображение"
@@ -207,14 +226,14 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
                 <li className="history-item" key={entry.id}>
                   <div className="history-thumbnails">
                     <div className="history-thumbnail">
-                      <img
+                      <HistoryImage
                         src={api.historyOriginal(entry.id)}
                         alt="Исходное изображение"
                         loading="lazy"
                       />
                     </div>
                     <div className="history-thumbnail">
-                      <img
+                      <HistoryImage
                         className="pixel-image"
                         src={api.historyPreview(entry.id)}
                         alt="Сохранённая схема"
@@ -243,7 +262,7 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
                       className="button button-primary"
                       type="button"
                       disabled={busy}
-                      onClick={() => setExportEntry(entry)}
+                      onClick={() => prepareDownload(entry)}
                     >
                       <Icon name="download" />
                       Скачать PNG
@@ -258,8 +277,8 @@ export function HistoryPage({ onUnauthorized, onConstructor }: HistoryProps) {
           </p>
         </section>
       )}
-      {exportEntry && <ExportDialog chart={exportEntry} legendHeight={exportEntry.legend_height}
-        onClose={() => setExportEntry(null)} onConfirm={(options) => download(exportEntry, options)} />}
+      {download && <ExportDialog chart={download.entry} legendHeight={download.entry.legend_height}
+        onClose={() => setDownload(null)} onConfirm={confirmExport} />}
     </>
   );
 }
